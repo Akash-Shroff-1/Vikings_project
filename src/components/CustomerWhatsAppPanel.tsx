@@ -21,6 +21,12 @@ import {
 import { useOps } from '@/context/OpsContext';
 import { formatInr } from '@/lib/format';
 import type { AppState, Customer, Message, MessageTag, OperatorId, VoiceNoteMeta } from '@/lib/types';
+import {
+  isSpeechSynthesisSupported,
+  speakNaturalReply,
+  stopSpeech,
+  subscribeToVoices,
+} from '@/lib/voiceUtils';
 
 // ---------------------------------------------------------------------------
 // Minimal Web Speech API Type Definitions (Zero `any`)
@@ -205,13 +211,20 @@ export function CustomerWhatsAppPanel() {
   const [pendingVoiceDuration, setPendingVoiceDuration] = useState<string | null>(null);
   const [voiceTooltip, setVoiceTooltip] = useState<string | null>(null);
   const [readRepliesAloud, setReadRepliesAloud] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const voiceStartedAtMsRef = useRef<number>(0);
   const didCaptureVoiceRef = useRef<boolean>(false);
+  const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
+  const readRepliesAloudRef = useRef<boolean>(false);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const sessionPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    readRepliesAloudRef.current = readRepliesAloud;
+  }, [readRepliesAloud]);
 
   const activeCustomer =
     state.customers.find((c) => c.id === activeCustomerId) ?? state.customers[0];
@@ -236,35 +249,31 @@ export function CustomerWhatsAppPanel() {
     return () => document.removeEventListener('mousedown', handlePointerDown);
   }, [sessionMenuOpen]);
 
-  // Clean up voice / speech on unmount
+  // Subscribe to browser SpeechSynthesis voices and clean up voice/speech on unmount
   useEffect(() => {
+    const unsubscribeVoices = subscribeToVoices((voices) => {
+      voicesRef.current = voices;
+    });
+
     return () => {
+      unsubscribeVoices();
       recognitionRef.current?.abort();
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
+      stopSpeech();
     };
   }, []);
 
-  const speakAssistantReply = useCallback(
-    (text: string) => {
-      if (!readRepliesAloud || typeof window === 'undefined') return;
-      if (!('speechSynthesis' in window)) {
-        setVoiceTooltip('Speech playback unsupported.');
-        return;
-      }
-      try {
-        window.speechSynthesis.cancel();
-        const utterance = new SpeechSynthesisUtterance(text);
-        utterance.lang = 'en-IN';
-        utterance.rate = 1.02;
-        window.speechSynthesis.speak(utterance);
-      } catch {
-        // Ignore speech synthesis errors silently so chat never breaks
-      }
-    },
-    [readRepliesAloud],
-  );
+  const speakAssistantReply = useCallback((text: string) => {
+    if (!readRepliesAloudRef.current || typeof window === 'undefined') return;
+    if (!isSpeechSynthesisSupported()) {
+      setVoiceTooltip('Speech playback unsupported.');
+      return;
+    }
+    speakNaturalReply(text, {
+      voices: voicesRef.current,
+      onSpeakingChange: setIsSpeaking,
+      onUnsupported: () => setVoiceTooltip('Speech playback unsupported.'),
+    });
+  }, []);
 
   const submitMessage = useCallback(
     async (rawText: string, overrideCustomerId?: string, explicitVoiceLabel?: string | null) => {
@@ -282,6 +291,9 @@ export function CustomerWhatsAppPanel() {
         recognitionRef.current?.stop();
         setIsListening(false);
       }
+
+      stopSpeech();
+      setIsSpeaking(false);
 
       const voiceDurationLabel =
         explicitVoiceLabel !== undefined ? explicitVoiceLabel : pendingVoiceDuration;
@@ -443,14 +455,17 @@ export function CustomerWhatsAppPanel() {
   };
 
   const handleToggleSpeaker = () => {
-    if (typeof window !== 'undefined' && !('speechSynthesis' in window)) {
+    if (typeof window !== 'undefined' && !isSpeechSynthesisSupported()) {
       setVoiceTooltip('Speech unsupported.');
       return;
     }
-    if (readRepliesAloud && typeof window !== 'undefined') {
-      window.speechSynthesis.cancel();
+    if (isSpeaking || readRepliesAloud) {
+      stopSpeech();
+      setIsSpeaking(false);
+      setReadRepliesAloud(false);
+      return;
     }
-    setReadRepliesAloud((prev) => !prev);
+    setReadRepliesAloud(true);
   };
 
   if (!activeCustomer) {
@@ -540,15 +555,35 @@ export function CustomerWhatsAppPanel() {
                   type="button"
                   onClick={handleToggleSpeaker}
                   aria-pressed={readRepliesAloud}
-                  aria-label={readRepliesAloud ? 'Mute spoken replies' : 'Read desk replies aloud'}
-                  title={readRepliesAloud ? 'Mute spoken replies' : 'Read desk replies aloud (en-IN)'}
-                  className={`flex size-7 items-center justify-center rounded-full transition-colors ${
-                    readRepliesAloud
-                      ? 'bg-[#0E3A2A] text-white'
-                      : 'text-[#75736D] hover:bg-black/5 hover:text-[#141413]'
+                  aria-label={
+                    isSpeaking
+                      ? 'Stop speaking and mute replies'
+                      : readRepliesAloud
+                        ? 'Mute spoken replies'
+                        : 'Read desk replies aloud'
+                  }
+                  title={
+                    isSpeaking
+                      ? 'Speaking… tap to stop'
+                      : readRepliesAloud
+                        ? 'Mute spoken replies'
+                        : 'Read desk replies aloud (English & Hinglish)'
+                  }
+                  className={`relative flex size-7 items-center justify-center rounded-full transition-colors ${
+                    isSpeaking
+                      ? 'bg-[#0E3A2A] text-white ring-2 ring-[#16A34A]/40'
+                      : readRepliesAloud
+                        ? 'bg-[#0E3A2A] text-white'
+                        : 'text-[#75736D] hover:bg-black/5 hover:text-[#141413]'
                   }`}
                 >
-                  {readRepliesAloud ? (
+                  {isSpeaking ? (
+                    <span className="flex h-3 items-end gap-[2px]" aria-hidden>
+                      <span className="h-2 w-[2px] animate-pulse rounded-full bg-white" />
+                      <span className="h-3 w-[2px] animate-pulse rounded-full bg-white [animation-delay:150ms]" />
+                      <span className="h-1.5 w-[2px] animate-pulse rounded-full bg-white [animation-delay:300ms]" />
+                    </span>
+                  ) : readRepliesAloud ? (
                     <Volume2 className="size-3.5" aria-hidden />
                   ) : (
                     <VolumeX className="size-3.5" aria-hidden />
@@ -586,6 +621,8 @@ export function CustomerWhatsAppPanel() {
                           key={c.id}
                           type="button"
                           onClick={() => {
+                            stopSpeech();
+                            setIsSpeaking(false);
                             setSendError(null);
                             setPendingVoiceDuration(null);
                             setActiveCustomerId(c.id);
@@ -613,6 +650,8 @@ export function CustomerWhatsAppPanel() {
                     <button
                       type="button"
                       onClick={() => {
+                        stopSpeech();
+                        setIsSpeaking(false);
                         setSendError(null);
                         setPendingVoiceDuration(null);
                         addMockCustomer();
@@ -837,11 +876,19 @@ function WhatsAppMessageBubble({ message }: { message: Message }) {
   const [receiptOpen, setReceiptOpen] = useState(false);
   const [isPlayingVoice, setIsPlayingVoice] = useState(false);
   const playTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isPlayingVoiceRef = useRef(false);
+
+  useEffect(() => {
+    isPlayingVoiceRef.current = isPlayingVoice;
+  }, [isPlayingVoice]);
 
   useEffect(() => {
     return () => {
       if (playTimerRef.current) {
         clearTimeout(playTimerRef.current);
+      }
+      if (isPlayingVoiceRef.current) {
+        stopSpeech();
       }
     };
   }, []);
@@ -850,26 +897,18 @@ function WhatsAppMessageBubble({ message }: { message: Message }) {
     if (isPlayingVoice) {
       setIsPlayingVoice(false);
       if (playTimerRef.current) clearTimeout(playTimerRef.current);
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
+      stopSpeech();
       return;
     }
 
-    setIsPlayingVoice(true);
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.cancel();
-        const u = new SpeechSynthesisUtterance(message.text);
-        u.lang = 'en-IN';
-        u.onend = () => setIsPlayingVoice(false);
-        u.onerror = () => setIsPlayingVoice(false);
-        window.speechSynthesis.speak(u);
-      } catch {
-        // Fallback timer below
-      }
+    if (isSpeechSynthesisSupported()) {
+      const started = speakNaturalReply(message.text, {
+        onSpeakingChange: setIsPlayingVoice,
+      });
+      if (started) return;
     }
 
+    setIsPlayingVoice(true);
     playTimerRef.current = setTimeout(() => {
       setIsPlayingVoice(false);
     }, 3500);

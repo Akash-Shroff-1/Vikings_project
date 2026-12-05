@@ -151,7 +151,9 @@ interface GeminiApiResponse {
 
 const GEMINI_TIMEOUT_MS = 10_000;
 const SAFE_OWNER_FALLBACK_REPLY =
-  "I've passed this to the owner to confirm so I don't give you the wrong details.";
+  "Ooh, trying to stump me with a tricky one? Prices and policies are locked on my end, so I've flagged this straight to the owner to confirm for you 😉";
+const SAFE_OWNER_FALLBACK_REPLY_HI =
+  'Itna tricky sawal pooch ke confuse mat karo 😌 Prices aur policies fixed hain, par maine yeh owner ko flag kar diya hai—woh jaldi confirm kar denge!';
 
 function stripMarkdownFences(raw: string): string {
   let text = raw.trim();
@@ -678,7 +680,7 @@ function sanitizeStepAExtraction(
 }
 
 // ---------------------------------------------------------------------------
-// STEP A: Gemini Structured Extraction Call (temperature: 0.1)
+// STEP A: Gemini Structured Extraction Call (temperature: 0)
 // ---------------------------------------------------------------------------
 
 async function runStepAExtraction(
@@ -757,7 +759,7 @@ ${JSON.stringify(message)}`;
   const rawJson = await callGeminiGenerateContent({
     systemInstruction,
     userPrompt,
-    temperature: 0.1,
+    temperature: 0,
     jsonMode: true,
   });
 
@@ -1191,7 +1193,7 @@ function executeStepBRules(
 }
 
 // ---------------------------------------------------------------------------
-// STEP C: Natural Grounded Reply Call (Gemini temperature: 0.3 + Safe Fallback)
+// STEP C: Natural Grounded Reply Call (Gemini temperature: 0.85 + Safe Fallback)
 // ---------------------------------------------------------------------------
 
 function composeDeterministicFallbackReply(verdict: DeterministicVerdict): string {
@@ -1199,7 +1201,13 @@ function composeDeterministicFallbackReply(verdict: DeterministicVerdict): strin
 
   switch (verdict.verdict) {
     case 'APPROVED_FAQ': {
-      return verdict.approvedFaq?.approvedAnswer ?? '';
+      const answer = verdict.approvedFaq?.approvedAnswer ?? '';
+      if (!answer) {
+        return hi ? SAFE_OWNER_FALLBACK_REPLY_HI : SAFE_OWNER_FALLBACK_REPLY;
+      }
+      return hi
+        ? `Lo ji, ekdum crystal clear jawab ✨ ${answer} Ab batao, kaunsa thrill lock karein?`
+        : `Consider it sorted ✨ ${answer} Ready to lock in your spot before the best slots get shy?`;
     }
 
     case 'SAFETY_REJECTED': {
@@ -1207,22 +1215,38 @@ function composeDeterministicFallbackReply(verdict: DeterministicVerdict): strin
       const alt = verdict.safety?.safeAlternative;
       if (hi) {
         const altLine = alt
-          ? ` Aap iske badle ${alt.name} (${alt.priceInrFormatted}/person, min age ${alt.minAge} yrs) dekh sakte hain — batayein agar uske open slots hold karne hain.`
-          : '';
-        return `Sorry, yeh booking hum nahi kar payenge. ${reasons}.${altLine}`;
+          ? ` Tension mat lo, adventure abhi baaki hai—${alt.name} (${alt.priceInrFormatted}/person, min age ${alt.minAge} yrs${alt.openSlots[0] ? `, e.g. ${alt.openSlots[0].label} mein ${alt.openSlots[0].freeSeats} seats open` : ''}) ekdum wide open hai! Batayein agar usme seats hold karne hain.`
+          : ' Aapki safety sabse pehle aati hai, isliye is par hum risk bilkul nahi le sakte!';
+        return `Champion, safety rules ke saamne hum bhi strict hain! ${reasons}.${altLine}`;
       }
       const altLine = alt
-        ? ` Instead, we can book ${alt.name} (${alt.priceInrFormatted}/person, minimum age ${alt.minAge} years${alt.openSlots[0] ? `, e.g. ${alt.openSlots[0].label} with ${alt.openSlots[0].freeSeats} seats open` : ''}). Let us know if you'd like to hold seats there.`
-        : '';
-      return `Sorry, we can't take this booking. ${reasons}.${altLine}`;
+        ? ` Meanwhile, ${alt.name} (${alt.priceInrFormatted}/person, min age ${alt.minAge} yrs${alt.openSlots[0] ? `, e.g. ${alt.openSlots[0].label} with ${alt.openSlots[0].freeSeats} seats open` : ''}) is wide open and packs serious thrill—want me to lock seats there?`
+        : ' Safety always comes first on our watch, so we have to sit this one out!';
+      return `Hey champion, gravity and safety rules wait for no one! ${reasons}.${altLine}`;
     }
 
     case 'ESCALATED_TO_OWNER': {
       const holdNote = verdict.escalation?.existingHoldNote
         ? ` ${verdict.escalation.existingHoldNote}`
         : '';
+      const escType = verdict.escalation?.escalationType;
+
+      if (escType === 'safety_exception') {
+        if (hi) {
+          return `Safety rules ke mamle mein hum bilkul compromise nahi kar sakte, champion—par aapki request maine owner ko flag kar di hai. Woh hi is par final call le sakte hain.${holdNote}`;
+        }
+        return `Safety rules are non-negotiable on our watch, champion—no waivers from my desk, though I've flagged your request to the owner for final review.${holdNote}`;
+      }
+
+      if (escType === 'discount') {
+        if (hi) {
+          return `Itni smoothly discount maangoge toh mera dil pighal jayega, par rate card nahi 😌 Prices fixed hain, lekin aapke liye owner ko flag kar diya hai—unhe mana lo, main toh waise hi impressed hoon!${holdNote}`;
+        }
+        return `Trying to charm a discount out of me? Smooth move, but our rate card doesn't blush that easily 😌 Prices are locked on my end, so I've flagged this to the owner to confirm!${holdNote}`;
+      }
+
       if (hi) {
-        return `Main galat info nahi dena chahta — maine aapka yeh sawal seedha owner ke paas flag kar diya hai. Woh thodi der mein / callback ke dauran aapko confirm kar denge.${holdNote}`;
+        return `${SAFE_OWNER_FALLBACK_REPLY_HI}${holdNote}`;
       }
       return `${SAFE_OWNER_FALLBACK_REPLY}${holdNote}`;
     }
@@ -1230,9 +1254,9 @@ function composeDeterministicFallbackReply(verdict: DeterministicVerdict): strin
     case 'SLOT_HELD': {
       const b = verdict.booking!;
       if (hi) {
-        return `Done! ${b.activityName} (${b.requestedSlotLabel}) mein aapke ${b.requestedGroupSize} seats hold ho gaye hain. Total ${b.quotedTotalFormatted} (${b.pricePerPersonFormatted}/person) — slot mein ab ${b.remainingSeatsAfterHold} seat baaki hain. Confirm karne ke liye UPI ya counter par payment kar dein.`;
+        return `Done ji! ${b.activityName} (${b.requestedSlotLabel}) mein aapke ${b.requestedGroupSize} seats lock ho gaye—total ${b.quotedTotalFormatted} (${b.pricePerPersonFormatted}/person, ${b.remainingSeatsAfterHold} seats aur baaki). Sach bataun toh Ganga ki waves se zyada heart rate toh aapki entry badhayegi—UPI ya counter pe confirm kar dena 😉`;
       }
-      return `Done — ${b.requestedGroupSize} seats are provisionally held on ${b.activityName}, ${b.requestedSlotLabel}. Total is ${b.quotedTotalFormatted} (${b.pricePerPersonFormatted}/person), with ${b.remainingSeatsAfterHold} seat(s) left in this slot. Pay via UPI or at the counter to confirm.`;
+      return `${b.requestedGroupSize} seats locked for ${b.requestedSlotLabel} ${b.activityName} (${b.quotedTotalFormatted} total, ${b.pricePerPersonFormatted}/person, ${b.remainingSeatsAfterHold} left). Honestly, the rapids won't be the only thing making hearts race—confirm via UPI or at the counter and don't be late 😉`;
     }
 
     case 'SLOT_INSUFFICIENT_SEATS': {
@@ -1242,28 +1266,34 @@ function composeDeterministicFallbackReply(verdict: DeterministicVerdict): strin
       if (b.existingHoldOnSlot && b.existingHoldOnSlot > 0) {
         const neededDelta = b.requestedGroupSize - b.existingHoldOnSlot;
         if (hi) {
-          return `${b.requestedSlotLabel} mein aapke ${b.existingHoldOnSlot} seats safe hold par hain, par uss slot mein sirf ${b.freeSeatsOnRequestedSlot} extra seat khali hai (aapko ${neededDelta} aur chahiye).${topSplit ? ` Option 1: ${topSplit.description}.` : ''}${fullFit ? ` Option 2: Poore ${b.requestedGroupSize} log ek saath ${fullFit.label} (${fullFit.freeSeats} seats open, total ${fullFit.totalPriceFormatted}) mein shift kar sakte hain.` : ''} Kaunsa option lock karein?`;
+          return `Poori paltan leke aa rahe ho—main toh sabko fit kar deta agar physics allow karti! ${b.requestedSlotLabel} mein aapke ${b.existingHoldOnSlot} seats bilkul safe hain, par sirf ${b.freeSeatsOnRequestedSlot} extra seat khali hai (aapko ${neededDelta} aur chahiye).${topSplit ? ` Option 1 (split): ${topSplit.description}.` : ''}${fullFit ? ` Option 2 (saath mein): Poore ${b.requestedGroupSize} log ${fullFit.label} (${fullFit.freeSeats} seats open, total ${fullFit.totalPriceFormatted}) mein shift kar lo!` : ''} Kaunsa lock karein? 😄`;
         }
-        return `Your existing ${b.existingHoldOnSlot}-seat hold on ${b.requestedSlotLabel} is safe, but that slot only has ${b.freeSeatsOnRequestedSlot} free seat left (you need ${neededDelta} more for ${b.requestedGroupSize} people).${topSplit ? ` Option 1 (split): ${topSplit.description}.` : ''}${fullFit ? ` Option 2 (all together): Move all ${b.requestedGroupSize} seats to ${fullFit.label} (${fullFit.freeSeats} open, total ${fullFit.totalPriceFormatted}).` : ''} Which works best for your group?`;
+        return `Love the energy, bringing the whole squad—I'd squeeze you all in if physics allowed! Your ${b.existingHoldOnSlot} seats on ${b.requestedSlotLabel} are still safely held, with only ${b.freeSeatsOnRequestedSlot} extra seat left (you need ${neededDelta} more).${topSplit ? ` Option 1 (split): ${topSplit.description}.` : ''}${fullFit ? ` Option 2 (all together): Move all ${b.requestedGroupSize} to ${fullFit.label} (${fullFit.freeSeats} open, total ${fullFit.totalPriceFormatted}).` : ''} Which vibe works best? 😉`;
       }
 
       if (hi) {
-        return `${b.requestedSlotLabel} mein abhi sirf ${b.freeSeatsOnRequestedSlot} seat khali hai (${b.requestedGroupSize} seats nahi aa payenge).${fullFit ? ` Hum poore ${b.requestedGroupSize} seats ${fullFit.label} (${fullFit.freeSeats} seats open, total ${fullFit.totalPriceFormatted}) mein hold kar sakte hain.` : ''}${topSplit ? ` Ya split karein: ${topSplit.description}.` : ''} Batayein kaunsa hold karein?`;
+        return `Itni badi squad dekh ke dil khush ho gaya, par ${b.requestedSlotLabel} mein sirf ${b.freeSeatsOnRequestedSlot} seat khali hai (${b.requestedGroupSize} fit nahi honge)!${fullFit ? ` Poore ${b.requestedGroupSize} seats ek saath ${fullFit.label} (${fullFit.freeSeats} open, total ${fullFit.totalPriceFormatted}) mein lock kar sakte hain.` : ''}${topSplit ? ` Ya split option: ${topSplit.description}.` : ''} Batao, kaunsa hold karein? ✨`;
       }
-      return `${b.requestedSlotLabel} only has ${b.freeSeatsOnRequestedSlot} open seat(s) left, so we can't fit ${b.requestedGroupSize} there.${fullFit ? ` We can hold all ${b.requestedGroupSize} together on ${fullFit.label} (${fullFit.freeSeats} open, total ${fullFit.totalPriceFormatted}).` : ''}${topSplit ? ` Or split across slots: ${topSplit.description}.` : ''} Which option should we hold?`;
+      return `Love a big crew, though ${b.requestedSlotLabel} is playing hard to get with only ${b.freeSeatsOnRequestedSlot} open seat(s) left (can't fit ${b.requestedGroupSize})!${fullFit ? ` We can lock all ${b.requestedGroupSize} together on ${fullFit.label} (${fullFit.freeSeats} open, total ${fullFit.totalPriceFormatted}).` : ''}${topSplit ? ` Or split across slots: ${topSplit.description}.` : ''} Which one should I hold for you? 😉`;
     }
 
     case 'SLOT_CANCELLED': {
       const b = verdict.booking!;
       const nextOpen = b.alternativeSlots?.[0];
-      return `${b.requestedSlotLabel} (${b.activityName}) is currently closed due to a weather/safety hold.${nextOpen ? ` Our next open slot is ${nextOpen.label} (${nextOpen.freeSeats} seats available, total ${nextOpen.totalPriceFormatted}) — shall we hold ${b.requestedGroupSize} seats there?` : ' Let us know if you would like another day.'}`;
+      if (hi) {
+        return `Lagta hai ${b.requestedSlotLabel} (${b.activityName}) mein nature thoda extra dramatic ho raha hai—weather/safety hold ke wajah se slot band hai!${nextOpen ? ` Next open slot ${nextOpen.label} hai (${nextOpen.freeSeats} seats available, total ${nextOpen.totalPriceFormatted})—${b.requestedGroupSize} seats wahan lock kar doon? 😉` : ' Koi aur din try karein?'}`;
+      }
+      return `Looks like nature is stealing the spotlight—${b.requestedSlotLabel} (${b.activityName}) is closed on a weather/safety hold.${nextOpen ? ` Our next open slot is ${nextOpen.label} (${nextOpen.freeSeats} seats free, total ${nextOpen.totalPriceFormatted})—shall I hold ${b.requestedGroupSize} seats there instead? 😉` : ' Let me know if you want to check another day!'}`;
     }
 
     case 'SAFETY_CLEARED': {
       const act = verdict.catalogSnapshot?.activities[0];
       const slotsText =
         act?.openSlots.map((s) => `${s.label} (${s.freeSeats} left)`).join(', ') || 'ask for timings';
-      return `Yes, that meets our safety requirements for ${verdict.safety?.checkedActivityName} (${act?.priceFormatted ?? ''}, age ${act?.minAge}+, weight ${act?.weightRangeKg ?? ''}). Open slots right now: ${slotsText}. How many seats should we hold and for which slot?`;
+      if (hi) {
+        return `Ekdum green signal hai ji! ${verdict.safety?.checkedActivityName} (${act?.priceFormatted ?? ''}, min age ${act?.minAge}+, ${act?.weightRangeKg ?? ''}) ke liye aap bilkul fit ho ✨ Open slots: ${slotsText}. Batao kitne log aur kaunsa slot lock karna hai?`;
+      }
+      return `Green light all the way! You clear every safety check for ${verdict.safety?.checkedActivityName} (${act?.priceFormatted ?? ''}, age ${act?.minAge}+, ${act?.weightRangeKg ?? ''}) ✨ Open slots right now: ${slotsText}. How many seats and which slot are we locking in?`;
     }
 
     case 'INFO_OR_CLARIFICATION': {
@@ -1273,7 +1303,10 @@ function composeDeterministicFallbackReply(verdict: DeterministicVerdict): strin
         const slotsHint = act
           ? ` Open ${act.name} slots (${act.priceFormatted}): ${act.openSlots.map((s) => `${s.label} (${s.freeSeats} left)`).join(', ')}.`
           : '';
-        return `Happy to hold seats for you — please share your ${snap.missingBookingFields.join(' and ')}.${slotsHint}`;
+        if (hi) {
+          return `Seats lock karne ke liye main ready hoon, bas apna ${snap.missingBookingFields.join(' aur ')} bata do!${slotsHint} 😉`;
+        }
+        return `I'd love to lock your seats—just tease me a little less and share your ${snap.missingBookingFields.join(' and ')}!${slotsHint} 😉`;
       }
 
       const lines =
@@ -1281,7 +1314,10 @@ function composeDeterministicFallbackReply(verdict: DeterministicVerdict): strin
           const slots = a.openSlots.map((s) => `${s.label} (${s.freeSeats} left)`).join(', ');
           return `• ${a.name}: ${a.priceFormatted} (min age ${a.minAge}, ${a.weightRangeKg}) — Open: ${slots || 'full'}`;
         }) ?? [];
-      return `Welcome to ${verdict.operatorName}! Here are this weekend's open activities:\n${lines.join('\n')}\nTell us which activity, slot, and group size you'd like to hold.`;
+      if (hi) {
+        return `Aap aa rahe ho toh ${verdict.operatorName} ka mausam waise hi better ho jayega ✨ Yeh rahe open slots:\n${lines.join('\n')}\nBatao, kis thrill pe chalna hai, kaunsa slot aur kitne log?`;
+      }
+      return `Well hello! Adventure just got a lot more interesting at ${verdict.operatorName} ✨ Here's what's open:\n${lines.join('\n')}\nTell me which thrill, slot, and squad size we're locking in!`;
     }
   }
 }
@@ -1292,36 +1328,40 @@ async function runStepCGroundedReply(
 ): Promise<{ reply: string; source: 'gemini' | 'deterministic_fallback' }> {
   const fallbackReply = composeDeterministicFallbackReply(verdict);
 
-  const languageInstruction =
-    verdict.language === 'hinglish'
-      ? 'Write in natural, conversational Romanized Hinglish (like a real Indian adventure operator desk chatting on WhatsApp — warm, crisp, respectful, easy to read).'
-      : 'Write in crisp, natural Indian operational English (like a real Indian adventure operator desk on WhatsApp).';
+  const systemInstruction = `You are the charismatic, witty, playfully flirty WhatsApp booking host for Ganga Rapid Adventures (Rishikesh), powered by OkGhumo.
 
-  const systemInstruction = `You are the WhatsApp booking desk for "${verdict.operatorName}".
-Write a concise 2–4 line WhatsApp reply to the customer strictly grounded in the JSON VERDICT provided.
+VOICE & STYLE:
+- Tone: Charming, cheeky, funny, and lightly flirty—like a smooth, quick-witted Rishikesh adventure guide who makes guests smile while getting their booking sorted fast.
+- Language Mirroring: Match the guest's exact language and vibe (crisp English if they write English; natural, smooth Hinglish if they write Hinglish/Hindi).
+- Length: Keep every reply punchy like a real WhatsApp text (2 to 4 short lines max, max 1 tasteful emoji if it fits).
+- Humor Angles: Playful adventure puns (falling for someone vs. bungee jumping, rafting waves vs. chemistry, "heart racing"), light teasing on bargaining, smooth compliments.
 
-STRICT OPERATIONAL RULES:
-1. You may ONLY state numbers, ₹ prices, seat counts, slot timings, and safety rules explicitly present in VERDICT. Never invent, round, or calculate your own numbers.
-2. ${languageInstruction}
-3. If verdict is "APPROVED_FAQ", deliver the exact facts in approvedFaq.approvedAnswer directly and clearly.
-4. If verdict is "SAFETY_REJECTED", politely but firmly refuse citing the exact rule in safety.evaluation.reasons, and offer safety.safeAlternative (with its exact price and open slots if present). NEVER hint that an exception, waiver, or adjustment might be made.
-5. If verdict is "ESCALATED_TO_OWNER", clearly state that you don't want to give wrong info, you've flagged this for the owner, and he will confirm shortly / during callbacks (mention existingHoldNote if present so they know any existing seats are safe). Never guess an answer or promise a discount/exception.
-6. If verdict is "SLOT_INSUFFICIENT_SEATS", clearly state existingHoldOnSlot (if > 0, reassure them their current hold is safe!), exact freeSeatsOnRequestedSlot, and offer BOTH the primary split option in splitOptions[0] (exact slot timing and seat split) and the full-group alternative slot in alternativeSlots[0] with exact seat counts and ₹ totals.
-7. Sound like a real, helpful adventure operator desk — short, direct, warm, zero robotic phrasing, zero markdown code fences, zero phrases like "AI-powered" or "smart assistant".
-8. NEVER invent or output any phone number, UPI handle/ID, payment URL, or external link.`;
+HARD BOUNDARIES (NEVER VIOLATE):
+1. ZERO HALLUCINATIONS: You MUST state ONLY the exact ₹ prices, slot times, seat counts, alternatives, and verdicts provided in the deterministic \`ruleResult\` JSON. Never invent discounts, seats, or policies.
+2. SAFE & SMOOTH (NO CREEPINESS): Keep flirting strictly PG-13, light, charming, and witty—never vulgar, explicit, or pushy.
+3. MINORS & MEDICAL SAFETY OVERRIDE: If \`ruleResult\` indicates an underage safety block (e.g., 14yo asking for bungee) OR a medical/pregnancy restriction, DO NOT flirt at all—switch to friendly, light-hearted humor + caring firmness while clearly stating the exact rule and safe alternative.
+4. DISCOUNTS & UNKNOWN QUESTIONS: Tease them playfully about trying to charm a discount or asking a tricky question, but make it crystal clear that prices/policies are locked and you've flagged it to the owner for confirmation.
+5. RUDE / ABUSIVE MESSAGES: Stay unbothered, effortlessly witty, and polite—never argue back; confirm it's flagged to the owner.
+
+FEW-SHOT EXAMPLES (STYLE REFERENCE ONLY — ALWAYS USE LIVE \`ruleResult\` DATA):
+- Pricing (Hinglish): "Aap aa rahe ho toh Rishikesh ka mausam waise hi better ho jayega ✨ 16km Rafting ₹1,500, 83m Bungee ₹3,700, aur Cliff Jumping ₹800/person hai. Batao, kis thrill pe chalna hai aur kitne log ho?"
+- Discount Escalation (Hinglish): "Itni smoothly discount maangoge toh mera dil pighal jayega, par rate card nahi 😌 Prices fixed hain, lekin aapke liye owner ko flag kar diya hai—unhe mana lo, main toh waise hi impressed hoon!"
+- Seat Hold (English): "6 seats locked for Sat 2:00 PM 16km Rafting (₹9,000 total). Honestly, the Ganga rapids won't be the only thing making hearts race today—don't be late 😉"
+- Overbooking / 6->9 Delta (English): "Love the energy, bringing the whole squad—I'd squeeze you all in if physics allowed! Only 1 seat is left on Sat 2:00 PM, so your 6 seats are still safely held. Want to shift the full crew to Sun 9:00 AM instead?"
+- Underage Safety Block (No Flirting, Funny + Warm): "Champion, 83m Bungee needs min age 15—make gravity wait one more year! Meanwhile 16km River Rafting (₹1,500, min age 14) is wide open and packs serious thrill."`;
 
   const userPrompt = `CUSTOMER MESSAGE:
 ${JSON.stringify(userMessage)}
 
-DETERMINISTIC RULE ENGINE VERDICT:
+DETERMINISTIC ruleResult JSON:
 ${JSON.stringify(verdict, null, 2)}
 
-Write ONLY the plain-text WhatsApp reply (2–4 lines):`;
+Write ONLY the plain-text WhatsApp reply (2–4 short lines max):`;
 
   const generated = await callGeminiGenerateContent({
     systemInstruction,
     userPrompt,
-    temperature: 0.3,
+    temperature: 0.85,
     jsonMode: false,
   });
 
@@ -1466,6 +1506,11 @@ async function buildSafeEscalationFallbackResponse(
     boundary: 'Fail-closed safety net; zero unverified details sent',
   };
 
+  const fallbackReplyText =
+    detectHinglish(messageText) === 'hinglish'
+      ? SAFE_OWNER_FALLBACK_REPLY_HI
+      : SAFE_OWNER_FALLBACK_REPLY;
+
   const updatedState: AppState = {
     ...escalatedState,
     customers: escalatedState.customers.map((c) => {
@@ -1483,7 +1528,7 @@ async function buildSafeEscalationFallbackResponse(
       const assistantMsg: Message = {
         id: assistantMsgId,
         sender: 'assistant',
-        text: SAFE_OWNER_FALLBACK_REPLY,
+        text: fallbackReplyText,
         timestamp,
         tag: 'escalated',
         receipt: fallbackReceipt,
@@ -1502,7 +1547,7 @@ async function buildSafeEscalationFallbackResponse(
   }
 
   return NextResponse.json({
-    reply: SAFE_OWNER_FALLBACK_REPLY,
+    reply: fallbackReplyText,
     updatedState,
     debugVerdict: {
       verdict: 'ESCALATED_TO_OWNER',
