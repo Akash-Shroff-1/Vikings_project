@@ -7,6 +7,7 @@ import {
   useEffect,
   useMemo,
   useReducer,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -33,12 +34,17 @@ interface PersistedMultiOperatorPayload {
 interface Store {
   activeOperatorId: OperatorId;
   operators: Record<OperatorId, AppState>;
-  /** True once localStorage has been read on the client. */
+  /** True once initial client hydration has run. */
   hydrated: boolean;
+  /** Incremented only on explicit user/desk state mutations so we sync to /api/state. */
+  mutationSeq: number;
+  /** Whether local state should be persisted to localStorage. */
+  dirtyLocal: boolean;
 }
 
 type Action =
   | { type: 'hydrate'; stored: PersistedMultiOperatorPayload | null }
+  | { type: 'hydrate_remote'; appState: AppState }
   | { type: 'switch_operator'; operatorId: OperatorId }
   | { type: 'update'; updater: (prev: AppState) => AppState }
   | { type: 'reset_active' };
@@ -50,9 +56,22 @@ function reducer(store: Store, action: Action): Store {
         return { ...store, activeOperatorId: 'ganga-rapid', hydrated: true };
       }
       return {
+        ...store,
         activeOperatorId: 'ganga-rapid',
         operators: action.stored.operators,
         hydrated: true,
+        dirtyLocal: true,
+      };
+    case 'hydrate_remote':
+      return {
+        ...store,
+        activeOperatorId: 'ganga-rapid',
+        operators: {
+          ...store.operators,
+          [action.appState.operatorId]: action.appState,
+        },
+        hydrated: true,
+        dirtyLocal: true,
       };
     case 'switch_operator':
       return {
@@ -67,6 +86,8 @@ function reducer(store: Store, action: Action): Store {
           ...store.operators,
           [opId]: action.updater(store.operators[opId]),
         },
+        mutationSeq: store.mutationSeq + 1,
+        dirtyLocal: true,
       };
     }
     case 'reset_active': {
@@ -77,6 +98,8 @@ function reducer(store: Store, action: Action): Store {
           ...store.operators,
           [opId]: createSeedState(opId),
         },
+        mutationSeq: 0,
+        dirtyLocal: false,
       };
     }
   }
@@ -164,6 +187,8 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     activeOperatorId: 'ganga-rapid' as OperatorId,
     operators: createAllOperatorSeedStates(),
     hydrated: false,
+    mutationSeq: 0,
+    dirtyLocal: false,
   }));
 
   const [selectedCustomerByOp, setSelectedCustomerByOp] = useState<Record<OperatorId, string>>({
@@ -176,9 +201,28 @@ export function OpsProvider({ children }: { children: ReactNode }) {
   const [activeTimelineStepId, setActiveTimelineStepId] = useState<string | null>(null);
   const [resetVersion, setResetVersion] = useState<number>(0);
 
-  // Load saved state after mount (client only), and sync across open tabs.
+  const hasLocalMutationRef = useRef(false);
+  const lastSyncedMutationSeqRef = useRef(0);
+
+  // Hydrate cleanly after mount: read localStorage immediately, then check /api/state (Supabase).
   useEffect(() => {
+    let cancelled = false;
     dispatch({ type: 'hydrate', stored: readStored() });
+
+    fetch('/api/state', { cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return (await res.json()) as { state?: unknown } | null;
+      })
+      .then((payload) => {
+        if (cancelled || hasLocalMutationRef.current) return;
+        if (payload && isAppState(payload.state)) {
+          dispatch({ type: 'hydrate_remote', appState: payload.state });
+        }
+      })
+      .catch(() => {
+        // Fallback to localStorage / seed silently when offline or unconfigured.
+      });
 
     const onStorage = (event: StorageEvent) => {
       if (event.key !== STORAGE_KEY) return;
@@ -186,21 +230,39 @@ export function OpsProvider({ children }: { children: ReactNode }) {
       if (next) dispatch({ type: 'hydrate', stored: next });
     };
     window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('storage', onStorage);
+    };
   }, []);
 
-  // Persist both operators cleanly after hydration completes.
+  // Persist to localStorage and sync state mutations to Supabase in the background.
   useEffect(() => {
     if (!store.hydrated) return;
-    try {
-      const payload: PersistedMultiOperatorPayload = {
-        storageVersion: MULTI_OP_STORAGE_VERSION,
-        activeOperatorId: store.activeOperatorId,
-        operators: store.operators,
-      };
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-    } catch {
-      console.warn('[OpsContext] Could not save state to localStorage.');
+
+    if (store.dirtyLocal) {
+      try {
+        const payload: PersistedMultiOperatorPayload = {
+          storageVersion: MULTI_OP_STORAGE_VERSION,
+          activeOperatorId: store.activeOperatorId,
+          operators: store.operators,
+        };
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      } catch {
+        console.warn('[OpsContext] Could not save state to localStorage.');
+      }
+    }
+
+    if (store.mutationSeq > lastSyncedMutationSeqRef.current) {
+      lastSyncedMutationSeqRef.current = store.mutationSeq;
+      const currentAppState = store.operators[store.activeOperatorId];
+      void fetch('/api/state', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ state: currentAppState }),
+      }).catch(() => {
+        // Background persistence failure should never interrupt UI.
+      });
     }
   }, [store]);
 
@@ -233,10 +295,12 @@ export function OpsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const updateState = useCallback((updater: (prev: AppState) => AppState) => {
+    hasLocalMutationRef.current = true;
     dispatch({ type: 'update', updater });
   }, []);
 
   const addMockCustomer = useCallback((): Customer => {
+    hasLocalMutationRef.current = true;
     const nextNum = activeState.customers.length + 1;
     const paddedPhone =
       store.activeOperatorId === 'bir-skyflyers'
@@ -267,20 +331,15 @@ export function OpsProvider({ children }: { children: ReactNode }) {
 
   const resetDemo = useCallback(() => {
     const opId = store.activeOperatorId;
-    const nextOperators: Record<OperatorId, AppState> = {
-      ...store.operators,
-      [opId]: createSeedState(opId),
-    };
+    hasLocalMutationRef.current = true;
+    lastSyncedMutationSeqRef.current = 0;
+
     try {
-      const payload: PersistedMultiOperatorPayload = {
-        storageVersion: MULTI_OP_STORAGE_VERSION,
-        activeOperatorId: opId,
-        operators: nextOperators,
-      };
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      window.localStorage.removeItem(STORAGE_KEY);
     } catch {
       // Ignore storage restrictions in private browsing
     }
+
     dispatch({ type: 'reset_active' });
     setSelectedCustomerByOp((prev) => ({
       ...prev,
@@ -291,7 +350,11 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     setChatDraft('');
     setActiveTimelineStepId(null);
     setResetVersion((v) => v + 1);
-  }, [store.activeOperatorId, store.operators]);
+
+    void fetch('/api/state', { method: 'DELETE' }).catch(() => {
+      // Reset continues cleanly locally even if DB is offline.
+    });
+  }, [store.activeOperatorId]);
 
   const value = useMemo<OpsContextValue>(
     () => ({

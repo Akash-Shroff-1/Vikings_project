@@ -528,7 +528,7 @@ export function OwnerDeskPanel() {
         <div
           role="tablist"
           aria-label="Owner Desk sections"
-          className="mt-6 flex items-center gap-7 overflow-x-auto border-b border-[#E6E5E0]"
+          className="mt-6 flex items-center gap-7 overflow-x-auto overflow-y-hidden border-b border-[#E6E5E0] pb-px whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           <EditorialTab
             active={currentTab === 'decisions'}
@@ -536,6 +536,12 @@ export function OwnerDeskPanel() {
             label="Needs Decision"
             count={String(decisionBadgeCount)}
             attentionDot={decisionBadgeCount > 0}
+          />
+          <EditorialTab
+            active={currentTab === 'summary_8pm'}
+            onClick={() => selectCoreTab('summary_8pm')}
+            label="8 PM Summary"
+            count={String(activeEnquiries.length)}
           />
           <EditorialTab
             active={currentTab === 'empty_seats'}
@@ -548,12 +554,6 @@ export function OwnerDeskPanel() {
             onClick={() => selectCoreTab('weather_cancel')}
             label="Weather Cancel"
             count={weatherTabBadge}
-          />
-          <EditorialTab
-            active={currentTab === 'summary_8pm'}
-            onClick={() => selectCoreTab('summary_8pm')}
-            label="8 PM Summary"
-            count={String(activeEnquiries.length)}
           />
           <EditorialTab
             active={currentTab === 'rules'}
@@ -1352,7 +1352,7 @@ function EditorialTab({
       role="tab"
       aria-selected={active}
       onClick={onClick}
-      className={`-mb-px flex shrink-0 cursor-pointer items-center gap-2 border-b-[1.5px] pb-3 text-[13px] whitespace-nowrap transition-colors tabular-nums ${
+      className={`-mb-px flex shrink-0 cursor-pointer items-center gap-2 rounded-sm border-b-[1.5px] px-0.5 pb-3 text-[13px] whitespace-nowrap transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-zinc-300 tabular-nums ${
         active
           ? 'border-[#141413] font-medium text-[#141413]'
           : 'border-transparent font-normal text-[#75736D] hover:text-[#141413]'

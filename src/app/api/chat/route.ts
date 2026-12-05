@@ -10,6 +10,7 @@ import {
   type SplitSlotOption,
 } from '@/lib/ruleEngine';
 import { ACTIVITY_IDS, BIR_ACTIVITY_IDS } from '@/lib/seedData';
+import { upsertDemoState } from '@/lib/supabaseServer';
 import type {
   Activity,
   AppState,
@@ -1443,14 +1444,14 @@ function isValidAppState(value: unknown): value is AppState {
   );
 }
 
-function buildSafeEscalationFallbackResponse(
+async function buildSafeEscalationFallbackResponse(
   incomingState: AppState,
   customerId: string,
   messageText: string,
   timestamp: string,
   fallbackReason: string,
   voiceNote?: VoiceNoteMeta,
-): NextResponse {
+): Promise<NextResponse> {
   const escalatedState = createEscalation(
     incomingState,
     customerId,
@@ -1493,6 +1494,12 @@ function buildSafeEscalationFallbackResponse(
       };
     }),
   };
+
+  try {
+    await upsertDemoState(updatedState);
+  } catch {
+    // DB failures must never block a chat reply.
+  }
 
   return NextResponse.json({
     reply: SAFE_OWNER_FALLBACK_REPLY,
@@ -1567,7 +1574,7 @@ export async function POST(request: Request): Promise<NextResponse> {
 
       if (fallbackVerdict.verdict === 'INFO_OR_CLARIFICATION') {
         // Neither Gemini nor deterministic rules could resolve a free-form query -> fail closed to owner.
-        return buildSafeEscalationFallbackResponse(
+        return await buildSafeEscalationFallbackResponse(
           incomingState,
           customerId,
           messageText,
@@ -1604,6 +1611,12 @@ export async function POST(request: Request): Promise<NextResponse> {
           return { ...c, messages: [...withCustomerMsg, assistantMsg] };
         }),
       };
+
+      try {
+        await upsertDemoState(updatedState);
+      } catch {
+        // DB failures must never block a chat reply.
+      }
 
       return NextResponse.json({
         reply: fallbackReply,
@@ -1672,6 +1685,12 @@ export async function POST(request: Request): Promise<NextResponse> {
       }),
     };
 
+    try {
+      await upsertDemoState(updatedState);
+    } catch {
+      // DB failures must never block a chat reply.
+    }
+
     return NextResponse.json({
       reply,
       updatedState,
@@ -1679,7 +1698,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     });
   } catch (unexpectedError) {
     // Ultimate safety net: NEVER crash with a 500 during a live judge test.
-    return buildSafeEscalationFallbackResponse(
+    return await buildSafeEscalationFallbackResponse(
       incomingState,
       customerId,
       messageText,
