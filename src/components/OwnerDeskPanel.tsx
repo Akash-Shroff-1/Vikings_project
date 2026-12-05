@@ -467,7 +467,15 @@ export function OwnerDeskPanel() {
             <span>Saturday Live</span>
           </span>
 
-          <span className="hidden text-[#8C8A84] md:inline">Mock concept</span>
+          <a
+            href="https://3d-thrill.vercel.app/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-[12px] font-medium text-[#5C5A55] hover:text-[#141413] transition-colors"
+          >
+            <span>3D Thrill</span>
+            <ArrowUpRight className="w-3.5 h-3.5" aria-hidden />
+          </a>
 
           <button
             type="button"
