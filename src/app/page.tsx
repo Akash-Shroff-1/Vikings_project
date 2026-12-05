@@ -1,69 +1,142 @@
-import Image from "next/image";
+'use client';
+
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Check, LayoutDashboard, MessageCircle } from 'lucide-react';
+import { useOps } from '@/context/OpsContext';
+import { CustomerWhatsAppPanel } from '@/components/CustomerWhatsAppPanel';
+import { OwnerDeskPanel } from '@/components/OwnerDeskPanel';
+
+type MobileTab = 'customer' | 'owner';
 
 export default function Home() {
+  const { state, activeOperatorId, resetVersion } = useOps();
+
+  const [tab, setTab] = useState<MobileTab>('customer');
+  const [showResetToast, setShowResetToast] = useState(false);
+  const lastSeenResetRef = useRef<number>(resetVersion);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (resetVersion !== lastSeenResetRef.current) {
+      lastSeenResetRef.current = resetVersion;
+      const showTimer = setTimeout(() => {
+        setShowResetToast(true);
+      }, 0);
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+      toastTimerRef.current = setTimeout(() => {
+        setShowResetToast(false);
+      }, 1100);
+      return () => clearTimeout(showTimer);
+    }
+  }, [resetVersion]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const pendingCount =
+    state.escalations.filter((e) => e.status === 'pending').length +
+    state.callbacks.filter((c) => c.status === 'pending').length;
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+    <div className="relative flex min-h-dvh w-full flex-col bg-[#EFEFE9] text-[#141413] antialiased selection:bg-[#0E3A2A]/15 selection:text-[#0E3A2A] lg:h-screen lg:flex-row lg:overflow-hidden">
+      {/* Minimal Mobile Tab Switcher (< lg) */}
+      <nav
+        role="tablist"
+        aria-label="Switch view"
+        className="grid shrink-0 grid-cols-2 border-b border-[#E6E5E0] bg-white lg:hidden"
+      >
+        <MobileTabButton
+          active={tab === 'customer'}
+          onClick={() => setTab('customer')}
+          controls="panel-customer"
+        >
+          <MessageCircle className="size-3.5" aria-hidden />
+          <span>Guest Phone</span>
+        </MobileTabButton>
+        <MobileTabButton
+          active={tab === 'owner'}
+          onClick={() => setTab('owner')}
+          controls="panel-owner"
+        >
+          <LayoutDashboard className="size-3.5" aria-hidden />
+          <span>Owner Desk</span>
+          {pendingCount > 0 && (
+            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#B45309] tabular-nums">
+              <span className="size-1.5 rounded-full bg-[#B45309]" aria-hidden />
+              {pendingCount}
+            </span>
+          )}
+        </MobileTabButton>
+      </nav>
+
+      {/* 1-Second Reset Confirmation Toast */}
+      {showResetToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed top-15 right-8 z-50 inline-flex items-center gap-1.5 rounded-lg border border-[#E6E5E0] bg-white px-3 py-1.5 text-[12px] font-medium text-[#0E3A2A] shadow-[0_8px_24px_-6px_rgba(20,20,19,0.12)]"
+        >
+          <Check className="size-3.5 shrink-0" aria-hidden />
+          <span>{state.shortOperatorLabel} reset to seed</span>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
+      )}
+
+      {/* LEFT 35%: Gallery Backdrop + Centered iPhone Mockup */}
+      <section
+        id="panel-customer"
+        aria-label="Guest Phone"
+        className={`${tab === 'customer' ? 'flex' : 'hidden'} w-full flex-1 flex-col items-center justify-center overflow-hidden bg-[#EFEFE9] p-6 lg:flex lg:w-[35%] lg:flex-none lg:shrink-0`}
+      >
+        <CustomerWhatsAppPanel key={`customer-panel-${activeOperatorId}-${resetVersion}`} />
+        <p className="mt-3.5 shrink-0 text-[11px] tracking-[0.02em] text-[#8C8A84]">
+          Guest WhatsApp · Live Simulation
+        </p>
+      </section>
+
+      {/* RIGHT 65%: Edge-to-Edge Editorial Owner Workspace */}
+      <section
+        id="panel-owner"
+        aria-label="Owner Desk"
+        className={`${tab === 'owner' ? 'flex' : 'hidden'} h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-white lg:flex lg:w-[65%] lg:min-w-0 lg:border-l lg:border-[#E6E5E0]`}
+      >
+        <OwnerDeskPanel key={`owner-panel-${activeOperatorId}-${resetVersion}`} />
+      </section>
     </div>
+  );
+}
+
+function MobileTabButton({
+  active,
+  onClick,
+  controls,
+  children,
+}: {
+  active: boolean;
+  onClick: () => void;
+  controls: string;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={active}
+      aria-controls={controls}
+      onClick={onClick}
+      className={`flex h-11 items-center justify-center gap-1.5 border-b-[1.5px] text-[12.5px] transition-colors ${
+        active
+          ? 'border-[#141413] font-medium text-[#141413]'
+          : 'border-transparent font-normal text-[#75736D] hover:text-[#141413]'
+      }`}
+    >
+      {children}
+    </button>
   );
 }
