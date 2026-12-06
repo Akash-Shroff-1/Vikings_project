@@ -837,6 +837,13 @@ export function createEscalation(
 // 5 & 6. River-Rise Preview Plan & Human-Approved Batch Reschedule
 // ---------------------------------------------------------------------------
 
+export interface WeatherCancelOptions {
+  slotId?: string;
+  targetSlotId?: string;
+  date?: string;
+  time?: string;
+}
+
 export interface RiverRisePlanItem {
   customerId: string;
   customerName: string;
@@ -867,6 +874,49 @@ function slotChronologicalMinutes(slot: Slot): number {
   return dayOffset + hours * 60 + minutes;
 }
 
+/** Formats an ISO date string (YYYY-MM-DD) deterministically in UTC, e.g. "Sat, Dec 5". */
+export function formatWeatherDateLabel(dateValue: string): string {
+  const trimmed = dateValue.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) return trimmed;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  try {
+    const utcDate = new Date(Date.UTC(year, month - 1, day));
+    return new Intl.DateTimeFormat('en-US', {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      timeZone: 'UTC',
+    }).format(utcDate);
+  } catch {
+    return trimmed;
+  }
+}
+
+function resolveCancelledDateTimeLabel(slot: Slot, date?: string, time?: string): string {
+  const chosenTime = time?.trim() || slot.timeLabel;
+  if (date?.trim()) {
+    return `${formatWeatherDateLabel(date)} · ${chosenTime}`;
+  }
+  if (time?.trim()) {
+    return `${slot.dayLabel} ${chosenTime}`;
+  }
+  return `${slot.dayLabel} ${slot.timeLabel}`;
+}
+
+function resolveWeatherReasonPhrase(state: AppState, cancelledSlot: Slot): string {
+  if (cancelledSlot.id === state.weatherConfig?.slotId) {
+    return state.weatherConfig.reasonPhrase;
+  }
+  if (state.operatorId === 'ganga-rapid' && cancelledSlot.activityId === ACTIVITY_IDS.bungee) {
+    return 'adverse weather & wind conditions';
+  }
+  return state.weatherConfig?.reasonPhrase ?? 'rising water level on the Ganga';
+}
+
 function findAffectedCustomersOnSlot(customers: Customer[], slotId: string): Customer[] {
   return customers.filter(
     (c) =>
@@ -876,14 +926,19 @@ function findAffectedCustomersOnSlot(customers: Customer[], slotId: string): Cus
   );
 }
 
-function selectBestRescheduleSlot(
+/** Picks the best open same-activity reschedule target slot for a cancelled slot. */
+export function getBestRescheduleTargetSlot(
   slots: Slot[],
   cancelledSlot: Slot,
-  totalSeatsNeeded: number,
+  totalSeatsNeeded: number = cancelledSlot.bookedSeats + cancelledSlot.heldSeats,
 ): Slot | undefined {
   const cancelledMinutes = slotChronologicalMinutes(cancelledSlot);
   const openSameActivity = slots.filter(
-    (s) => s.activityId === cancelledSlot.activityId && s.id !== cancelledSlot.id && s.status === 'open',
+    (s) =>
+      s.activityId === cancelledSlot.activityId &&
+      s.id !== cancelledSlot.id &&
+      s.status === 'open' &&
+      computeFreeSeats(s) > 0,
   );
 
   // Prefer future slots (after the cancelled slot) that can hold all affected guests cleanly.
@@ -900,34 +955,71 @@ function selectBestRescheduleSlot(
   }
 
   // Fallback: any open slot for the same activity with the highest free seat count.
-  const anyFitting = [...openSameActivity]
-    .filter((s) => computeFreeSeats(s) > 0)
-    .sort((a, b) => computeFreeSeats(b) - computeFreeSeats(a));
+  const anyFitting = [...openSameActivity].sort(
+    (a, b) => computeFreeSeats(b) - computeFreeSeats(a),
+  );
 
   return anyFitting[0];
+}
+
+function resolveTargetSlot(
+  state: AppState,
+  cancelledSlot: Slot,
+  defaultSlotId: string,
+  totalAffectedSeats: number,
+  hasExplicitTarget: boolean,
+  explicitTargetSlotId?: string,
+): Slot | undefined {
+  if (hasExplicitTarget) {
+    if (!explicitTargetSlotId) return undefined;
+    return state.slots.find(
+      (s) =>
+        s.id === explicitTargetSlotId &&
+        s.id !== cancelledSlot.id &&
+        s.status === 'open',
+    );
+  }
+
+  if (cancelledSlot.id === defaultSlotId && state.weatherConfig?.targetSlotId) {
+    const configuredTarget = state.slots.find(
+      (s) =>
+        s.id === state.weatherConfig.targetSlotId &&
+        s.id !== cancelledSlot.id &&
+        s.status === 'open',
+    );
+    if (configuredTarget && computeFreeSeats(configuredTarget) > 0) {
+      return configuredTarget;
+    }
+  }
+
+  return getBestRescheduleTargetSlot(state.slots, cancelledSlot, totalAffectedSeats);
 }
 
 function formatWeatherRescheduleMessage(
   operatorLabel: string,
   reasonPhrase: string,
   activityName: string,
-  cancelledSlotLabel: string,
+  cancelledDateTimeLabel: string,
   targetSlotLabel: string,
   groupSize: number,
+  hasCustomDate: boolean,
 ): string {
   const seatWord = groupSize === 1 ? '1 seat has' : `${groupSize} seats have`;
-  return `Weather & safety update from ${operatorLabel}: Today's ${cancelledSlotLabel} ${activityName} slot is suspended due to ${reasonPhrase}. Your ${seatWord} been moved to ${targetSlotLabel} at no extra charge. Reply YES to confirm ${targetSlotLabel}, or message us if you prefer a full refund.`;
+  const prefix = hasCustomDate ? 'The' : "Today's";
+  return `Weather & safety update from ${operatorLabel}: ${prefix} ${cancelledDateTimeLabel} ${activityName} slot is suspended due to ${reasonPhrase}. Your ${seatWord} been moved to ${targetSlotLabel} at no extra charge. Reply YES to confirm ${targetSlotLabel}, or message us if you prefer a full refund.`;
 }
 
 function formatWeatherOverflowMessage(
   operatorLabel: string,
   reasonPhrase: string,
   activityName: string,
-  cancelledSlotLabel: string,
+  cancelledDateTimeLabel: string,
   groupSize: number,
+  hasCustomDate: boolean,
 ): string {
   const seatWord = groupSize === 1 ? '1 seat' : `${groupSize} seats`;
-  return `Weather & safety update from ${operatorLabel}: Today's ${cancelledSlotLabel} ${activityName} slot is suspended due to ${reasonPhrase}. Our desk is calling you directly to reschedule your ${seatWord} or process an immediate full refund.`;
+  const prefix = hasCustomDate ? 'The' : "Today's";
+  return `Weather & safety update from ${operatorLabel}: ${prefix} ${cancelledDateTimeLabel} ${activityName} slot is suspended due to ${reasonPhrase}. Our desk is calling you directly to reschedule your ${seatWord} or process an immediate full refund.`;
 }
 
 /**
@@ -936,16 +1028,28 @@ function formatWeatherOverflowMessage(
  */
 export function generateRiverRisePlan(
   state: AppState,
-  slotId: string = state.weatherConfig?.slotId ?? SLOT_IDS.raftSat1500,
+  slotIdOrConfig?: string | WeatherCancelOptions,
 ): RiverRisePlanItem[] {
+  const config: WeatherCancelOptions =
+    typeof slotIdOrConfig === 'string'
+      ? { slotId: slotIdOrConfig }
+      : (slotIdOrConfig ?? {});
+
+  const defaultSlotId = state.weatherConfig?.slotId ?? SLOT_IDS.raftSat1500;
+  const slotId = config.slotId || defaultSlotId;
   const cancelledSlot = state.slots.find((s) => s.id === slotId);
   if (!cancelledSlot) return [];
 
   const activity = state.activities.find((a) => a.id === cancelledSlot.activityId);
   const activityName = activity?.name ?? 'Activity';
   const operatorLabel = state.operatorName.split('·')[0]?.trim() || state.operatorName;
-  const reasonPhrase = state.weatherConfig?.reasonPhrase ?? 'rising water level on the Ganga';
-  const cancelledSlotLabel = `${cancelledSlot.dayLabel} ${cancelledSlot.timeLabel}`;
+  const reasonPhrase = resolveWeatherReasonPhrase(state, cancelledSlot);
+  const hasCustomDate = Boolean(config.date?.trim());
+  const cancelledDateTimeLabel = resolveCancelledDateTimeLabel(
+    cancelledSlot,
+    config.date,
+    config.time,
+  );
 
   const affectedCustomers = findAffectedCustomersOnSlot(state.customers, slotId);
   const whatsappBookedSeats = affectedCustomers
@@ -955,20 +1059,23 @@ export function generateRiverRisePlan(
     .filter((c) => c.seatStatus !== 'confirmed')
     .reduce((sum, c) => sum + (c.groupSize ?? 0), 0);
 
+  const affectedBooked = cancelledSlot.bookedSeats;
+  const affectedHeld = cancelledSlot.heldSeats;
+  const totalAffectedSeats = affectedBooked + affectedHeld;
+
   const unlinkedBatchSeats = Math.max(
     0,
-    cancelledSlot.bookedSeats +
-      cancelledSlot.heldSeats -
-      (whatsappBookedSeats + whatsappHeldSeats),
+    totalAffectedSeats - (whatsappBookedSeats + whatsappHeldSeats),
   );
 
-  const totalAffectedSeats =
-    whatsappBookedSeats + whatsappHeldSeats + unlinkedBatchSeats;
-
-  const bestTargetSlot = selectBestRescheduleSlot(
-    state.slots,
+  const hasExplicitTarget = typeof slotIdOrConfig === 'object' && 'targetSlotId' in config && config.targetSlotId !== undefined;
+  const bestTargetSlot = resolveTargetSlot(
+    state,
     cancelledSlot,
+    defaultSlotId,
     totalAffectedSeats,
+    hasExplicitTarget,
+    config.targetSlotId,
   );
 
   let remainingTargetSeats = bestTargetSlot ? computeFreeSeats(bestTargetSlot) : 0;
@@ -989,9 +1096,10 @@ export function generateRiverRisePlan(
           operatorLabel,
           reasonPhrase,
           activityName,
-          cancelledSlotLabel,
+          cancelledDateTimeLabel,
           suggestedSlotLabel,
           groupSize,
+          hasCustomDate,
         ),
       };
     }
@@ -1001,13 +1109,14 @@ export function generateRiverRisePlan(
       customerName: customer.name,
       groupSize,
       suggestedSlotId: '',
-      suggestedSlotLabel: 'Manual callback required (insufficient capacity)',
+      suggestedSlotLabel: 'Manual callback / full refund offer',
       draftedMessage: formatWeatherOverflowMessage(
         operatorLabel,
         reasonPhrase,
         activityName,
-        cancelledSlotLabel,
+        cancelledDateTimeLabel,
         groupSize,
+        hasCustomDate,
       ),
     };
   });
@@ -1027,9 +1136,10 @@ export function generateRiverRisePlan(
           operatorLabel,
           reasonPhrase,
           activityName,
-          cancelledSlotLabel,
+          cancelledDateTimeLabel,
           suggestedSlotLabel,
           unlinkedBatchSeats,
+          hasCustomDate,
         ),
       });
     } else {
@@ -1038,13 +1148,14 @@ export function generateRiverRisePlan(
         customerName: 'OkGhumo Batch Bookings (Pre-Confirmed)',
         groupSize: unlinkedBatchSeats,
         suggestedSlotId: '',
-        suggestedSlotLabel: 'Manual callback required (insufficient capacity)',
+        suggestedSlotLabel: 'Manual callback / full refund offer',
         draftedMessage: formatWeatherOverflowMessage(
           operatorLabel,
           reasonPhrase,
           activityName,
-          cancelledSlotLabel,
+          cancelledDateTimeLabel,
           unlinkedBatchSeats,
+          hasCustomDate,
         ),
       });
     }
@@ -1058,25 +1169,57 @@ export function generateRiverRisePlan(
  */
 export function applyRiverRiseApproval(
   state: AppState,
-  slotId: string = state.weatherConfig?.slotId ?? SLOT_IDS.raftSat1500,
-  targetSlotId: string = state.weatherConfig?.targetSlotId ?? SLOT_IDS.raftSun0900,
-  approvedAt = 'Sat 3:02 PM',
+  slotIdOrConfig?: string | WeatherCancelOptions,
+  targetSlotIdOrApprovedAt?: string,
+  approvedAtArg?: string,
 ): AppState {
-  const cancelledSlot = state.slots.find((s) => s.id === slotId);
-  const targetSlot = state.slots.find((s) => s.id === targetSlotId);
+  const isConfigObject = typeof slotIdOrConfig === 'object' && slotIdOrConfig !== null;
+  const config: WeatherCancelOptions = isConfigObject
+    ? slotIdOrConfig
+    : { slotId: slotIdOrConfig };
 
-  if (!cancelledSlot || !targetSlot || slotId === targetSlotId) {
+  const defaultSlotId = state.weatherConfig?.slotId ?? SLOT_IDS.raftSat1500;
+  const slotId = config.slotId || defaultSlotId;
+  const cancelledSlot = state.slots.find((s) => s.id === slotId);
+  if (!cancelledSlot) {
     return state;
   }
+
+  const approvedAt = isConfigObject
+    ? (targetSlotIdOrApprovedAt ?? approvedAtArg ?? 'Sat 3:02 PM')
+    : (approvedAtArg ?? 'Sat 3:02 PM');
+
+  const hasExplicitTarget = isConfigObject
+    ? 'targetSlotId' in config && config.targetSlotId !== undefined
+    : targetSlotIdOrApprovedAt !== undefined;
+
+  const explicitTargetSlotId = isConfigObject
+    ? config.targetSlotId
+    : targetSlotIdOrApprovedAt;
+
+  const totalAffectedSeats = cancelledSlot.bookedSeats + cancelledSlot.heldSeats;
+  const targetSlot = resolveTargetSlot(
+    state,
+    cancelledSlot,
+    defaultSlotId,
+    totalAffectedSeats,
+    hasExplicitTarget,
+    explicitTargetSlotId,
+  );
 
   const activity = state.activities.find((a) => a.id === cancelledSlot.activityId);
   const activityName = activity?.name ?? 'Activity';
   const operatorLabel = state.operatorName.split('·')[0]?.trim() || state.operatorName;
-  const reasonPhrase = state.weatherConfig?.reasonPhrase ?? 'rising water level on the Ganga';
-  const cancelledSlotLabel = `${cancelledSlot.dayLabel} ${cancelledSlot.timeLabel}`;
-  const targetSlotLabel = `${targetSlot.dayLabel} ${targetSlot.timeLabel}`;
+  const reasonPhrase = resolveWeatherReasonPhrase(state, cancelledSlot);
+  const hasCustomDate = Boolean(config.date?.trim());
+  const cancelledDateTimeLabel = resolveCancelledDateTimeLabel(
+    cancelledSlot,
+    config.date,
+    config.time,
+  );
+  const targetSlotLabel = targetSlot ? `${targetSlot.dayLabel} ${targetSlot.timeLabel}` : '';
 
-  let remainingTargetFree = computeFreeSeats(targetSlot);
+  let remainingTargetFree = targetSlot ? computeFreeSeats(targetSlot) : 0;
   let movedBookedSeats = 0;
   let movedHeldSeats = 0;
 
@@ -1094,7 +1237,7 @@ export function applyRiverRiseApproval(
     const msgId = `msg-weather-${customer.id}-${customer.messages.length + 1}`;
     const isConfirmedBooking = customer.seatStatus === 'confirmed';
 
-    if (targetSlot.status === 'open' && remainingTargetFree >= groupSize) {
+    if (targetSlot && targetSlot.status === 'open' && remainingTargetFree >= groupSize) {
       remainingTargetFree -= groupSize;
       if (isConfirmedBooking) {
         movedBookedSeats += groupSize;
@@ -1109,14 +1252,18 @@ export function applyRiverRiseApproval(
           operatorLabel,
           reasonPhrase,
           activityName,
-          cancelledSlotLabel,
+          cancelledDateTimeLabel,
           targetSlotLabel,
           groupSize,
+          hasCustomDate,
         ),
         timestamp: approvedAt,
         tag: 'weather_update',
         receipt: {
-          checked: [`${cancelledSlotLabel} closed (${reasonPhrase})`, `${targetSlotLabel} capacity check for ${groupSize} pax`],
+          checked: [
+            `${cancelledDateTimeLabel} closed (${reasonPhrase})`,
+            `${targetSlotLabel} capacity check for ${groupSize} pax`,
+          ],
           decision: `WEATHER_RESCHEDULED → Moved ${groupSize} seats to ${targetSlotLabel}`,
           boundary: 'Sent only after explicit human owner sign-off',
         },
@@ -1130,7 +1277,7 @@ export function applyRiverRiseApproval(
       };
     }
 
-    // Target slot lacks room for this group: never overbook; flag for direct owner handling.
+    // Target slot absent or lacks room for this group: never overbook; send polite refund/callback offer.
     const overflowMsg: Message = {
       id: msgId,
       sender: 'owner',
@@ -1138,11 +1285,22 @@ export function applyRiverRiseApproval(
         operatorLabel,
         reasonPhrase,
         activityName,
-        cancelledSlotLabel,
+        cancelledDateTimeLabel,
         groupSize,
+        hasCustomDate,
       ),
       timestamp: approvedAt,
       tag: 'weather_update',
+      receipt: {
+        checked: [
+          `${cancelledDateTimeLabel} closed (${reasonPhrase})`,
+          targetSlot
+            ? `${targetSlotLabel} has insufficient capacity for ${groupSize} pax`
+            : 'No open reschedule slot available for this activity',
+        ],
+        decision: 'WEATHER_REFUND_OR_CALLBACK → Flagged for direct reschedule or full refund',
+        boundary: 'Sent only after explicit human owner sign-off',
+      },
     };
 
     return {
@@ -1153,7 +1311,7 @@ export function applyRiverRiseApproval(
   });
 
   // Also move remaining pre-booked OkGhumo batch seats (when target has capacity)
-  if (targetSlot.status === 'open' && remainingTargetFree > 0) {
+  if (targetSlot && targetSlot.status === 'open' && remainingTargetFree > 0) {
     const unlinkedBooked = Math.max(0, cancelledSlot.bookedSeats - movedBookedSeats);
     const batchBookedToMove = Math.min(unlinkedBooked, remainingTargetFree);
     movedBookedSeats += batchBookedToMove;
@@ -1174,7 +1332,7 @@ export function applyRiverRiseApproval(
         status: 'cancelled_weather',
       };
     }
-    if (s.id === targetSlotId) {
+    if (targetSlot && s.id === targetSlot.id) {
       const nextBooked = s.bookedSeats + movedBookedSeats;
       const nextHeld = s.heldSeats + movedHeldSeats;
       return {

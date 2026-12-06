@@ -16,6 +16,12 @@ import {
   createAllOperatorSeedStates,
   createSeedState,
 } from '@/lib/seedData';
+import {
+  applyRiverRiseApproval,
+  generateRiverRisePlan,
+  type RiverRisePlanItem,
+  type WeatherCancelOptions,
+} from '@/lib/ruleEngine';
 import type { AppState, Customer, OperatorId } from '@/lib/types';
 
 // Bumped v5 storage key so previous cached heldSeats/sample states reset cleanly on reload.
@@ -176,6 +182,8 @@ interface OpsContextValue {
   setActiveTimelineStepId: (stepId: string | null) => void;
   addMockCustomer: () => Customer;
   updateState: (updater: (prev: AppState) => AppState) => void;
+  generateWeatherCancelPreview: (config?: WeatherCancelOptions) => RiverRisePlanItem[];
+  approveWeatherCancel: (config?: WeatherCancelOptions, approvedAt?: string) => void;
   resetDemo: () => void;
 }
 
@@ -299,6 +307,19 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     dispatch({ type: 'update', updater });
   }, []);
 
+  const generateWeatherCancelPreview = useCallback(
+    (config?: WeatherCancelOptions): RiverRisePlanItem[] =>
+      generateRiverRisePlan(activeState, config),
+    [activeState],
+  );
+
+  const approveWeatherCancel = useCallback(
+    (config?: WeatherCancelOptions, approvedAt?: string) => {
+      updateState((prev) => applyRiverRiseApproval(prev, config, approvedAt));
+    },
+    [updateState],
+  );
+
   const addMockCustomer = useCallback((): Customer => {
     hasLocalMutationRef.current = true;
     const nextNum = activeState.customers.length + 1;
@@ -375,6 +396,8 @@ export function OpsProvider({ children }: { children: ReactNode }) {
       setActiveTimelineStepId,
       addMockCustomer,
       updateState,
+      generateWeatherCancelPreview,
+      approveWeatherCancel,
       resetDemo,
     }),
     [
@@ -391,6 +414,8 @@ export function OpsProvider({ children }: { children: ReactNode }) {
       activeTimelineStepId,
       addMockCustomer,
       updateState,
+      generateWeatherCancelPreview,
+      approveWeatherCancel,
       resetDemo,
     ],
   );

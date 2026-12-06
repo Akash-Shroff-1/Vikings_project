@@ -13,9 +13,9 @@ import {
 import { useOps, type OwnerTabId } from '@/context/OpsContext';
 import { formatInr, seatsLeft } from '@/lib/format';
 import {
-  applyRiverRiseApproval,
   extractFaqKeywords,
-  generateRiverRisePlan,
+  formatWeatherDateLabel,
+  getBestRescheduleTargetSlot,
   type RiverRisePlanItem,
 } from '@/lib/ruleEngine';
 import type {
@@ -44,6 +44,54 @@ function currentIstLabel(): string {
   } catch {
     return 'Sat 1:15 PM';
   }
+}
+
+const DEFAULT_SATURDAY_ISO_DATE = '2026-12-05';
+
+function getDefaultSaturdayIsoDate(): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      weekday: 'short',
+    }).formatToParts(new Date());
+    const year = Number(parts.find((p) => p.type === 'year')?.value);
+    const month = Number(parts.find((p) => p.type === 'month')?.value);
+    const day = Number(parts.find((p) => p.type === 'day')?.value);
+    const weekday = parts.find((p) => p.type === 'weekday')?.value ?? 'Sat';
+    const weekdayIndex: Record<string, number> = {
+      Sun: 0,
+      Mon: 1,
+      Tue: 2,
+      Wed: 3,
+      Thu: 4,
+      Fri: 5,
+      Sat: 6,
+    };
+    const dow = weekdayIndex[weekday] ?? 6;
+    const diffDays = dow === 0 ? -1 : 6 - dow;
+    const utcDate = new Date(Date.UTC(year, month - 1, day + diffDays));
+    return utcDate.toISOString().slice(0, 10);
+  } catch {
+    return DEFAULT_SATURDAY_ISO_DATE;
+  }
+}
+
+function parseTimeLabelMinutes(timeLabel: string): number {
+  const match = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec(timeLabel.trim());
+  if (!match) return 0;
+  let hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  const meridiem = match[3]?.toUpperCase();
+  if (meridiem === 'PM' && hours !== 12) hours += 12;
+  if (meridiem === 'AM' && hours === 12) hours = 0;
+  return hours * 60 + minutes;
+}
+
+function formatShortTimeBadge(timeLabel: string): string {
+  return timeLabel.replace(':00 ', ' ');
 }
 
 function buildUniqueMsgId(existing: Message[], customerId: string): string {
@@ -149,13 +197,35 @@ export function OwnerDeskPanel() {
     summaryFilter,
     setSummaryFilter,
     updateState,
+    generateWeatherCancelPreview,
+    approveWeatherCancel,
     resetDemo,
   } = useOps();
 
+  const [defaultWeatherDate, setDefaultWeatherDate] = useState<string>(DEFAULT_SATURDAY_ISO_DATE);
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [sentFollowUpKeys, setSentFollowUpKeys] = useState<Record<string, boolean>>({});
   const [riverPreviewPlan, setRiverPreviewPlan] = useState<RiverRisePlanItem[] | null>(null);
   const [viewingRulesTab, setViewingRulesTab] = useState(false);
+  const [selectedWeatherDate, setSelectedWeatherDate] = useState<string>(DEFAULT_SATURDAY_ISO_DATE);
+  const [selectedWeatherSlotId, setSelectedWeatherSlotId] = useState<string>(
+    () => state.weatherConfig.slotId,
+  );
+  const [selectedWeatherTime, setSelectedWeatherTime] = useState<string>(
+    () => state.slots.find((s) => s.id === state.weatherConfig.slotId)?.timeLabel ?? '3:00 PM',
+  );
+  const [selectedTargetSlotId, setSelectedTargetSlotId] = useState<string>(
+    () => state.weatherConfig.targetSlotId,
+  );
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const satDate = getDefaultSaturdayIsoDate();
+      setDefaultWeatherDate(satDate);
+      setSelectedWeatherDate((prev) => (prev === DEFAULT_SATURDAY_ISO_DATE ? satDate : prev));
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
 
   // Sync away from Rules tab whenever shared OwnerTab changes externally
   useEffect(() => {
@@ -196,9 +266,64 @@ export function OwnerDeskPanel() {
     .reduce((sum, s) => sum + s.bookedSeats, 0);
 
   const satSlotsWithEmptySeats = openSatSlots.filter((s) => seatsLeft(s) > 0);
-  const weatherSlot = state.slots.find((s) => s.id === state.weatherConfig.slotId);
-  const weatherTargetSlot = state.slots.find((s) => s.id === state.weatherConfig.targetSlotId);
   const operatorBrand = state.operatorName.split('·')[0]?.trim() || state.operatorName;
+
+  // Derived Weather Cancel Controls (always safe/controlled even across resets)
+  const effectiveWeatherSlot = useMemo(
+    () =>
+      state.slots.find((s) => s.id === selectedWeatherSlotId) ??
+      state.slots.find((s) => s.id === state.weatherConfig.slotId) ??
+      state.slots[0],
+    [selectedWeatherSlotId, state.slots, state.weatherConfig.slotId],
+  );
+
+  const uniqueSlotTimes = useMemo(() => {
+    const seen = new Set<string>();
+    const times: string[] = [];
+    for (const slot of state.slots) {
+      if (!seen.has(slot.timeLabel)) {
+        seen.add(slot.timeLabel);
+        times.push(slot.timeLabel);
+      }
+    }
+    return times.sort((a, b) => parseTimeLabelMinutes(a) - parseTimeLabelMinutes(b));
+  }, [state.slots]);
+
+  const effectiveWeatherTime = useMemo(() => {
+    if (selectedWeatherTime && uniqueSlotTimes.includes(selectedWeatherTime)) {
+      return selectedWeatherTime;
+    }
+    return effectiveWeatherSlot?.timeLabel ?? uniqueSlotTimes[0] ?? '3:00 PM';
+  }, [effectiveWeatherSlot?.timeLabel, selectedWeatherTime, uniqueSlotTimes]);
+
+  const effectiveWeatherDate = selectedWeatherDate || defaultWeatherDate;
+  const selectedDateFormatted = useMemo(
+    () => formatWeatherDateLabel(effectiveWeatherDate),
+    [effectiveWeatherDate],
+  );
+
+  const openTargetSlotCandidates = useMemo(() => {
+    if (!effectiveWeatherSlot) return [];
+    return state.slots.filter(
+      (s) => s.id !== effectiveWeatherSlot.id && s.status === 'open',
+    );
+  }, [effectiveWeatherSlot, state.slots]);
+
+  const effectiveTargetSlot = useMemo(() => {
+    if (!effectiveWeatherSlot) return undefined;
+    if (selectedTargetSlotId === '') return undefined;
+    const chosen = openTargetSlotCandidates.find((s) => s.id === selectedTargetSlotId);
+    if (chosen) return chosen;
+    return getBestRescheduleTargetSlot(state.slots, effectiveWeatherSlot);
+  }, [effectiveWeatherSlot, openTargetSlotCandidates, selectedTargetSlotId, state.slots]);
+
+  const effectiveTargetSlotId = effectiveTargetSlot?.id ?? '';
+  const selectedWeatherActivityName =
+    (effectiveWeatherSlot ? activityById.get(effectiveWeatherSlot.activityId)?.name : undefined) ??
+    'Activity';
+  const affectedBooked = effectiveWeatherSlot?.bookedSeats ?? 0;
+  const affectedHeld = effectiveWeatherSlot?.heldSeats ?? 0;
+  const affectedTotal = affectedBooked + affectedHeld;
 
   // -------------------------------------------------------------------------
   // Actions: Tab 1 (Escalations & Missed Calls)
@@ -385,20 +510,71 @@ export function OwnerDeskPanel() {
   // Actions: Tab 3 (Weather Cancel)
   // -------------------------------------------------------------------------
 
+  const handleWeatherDateChange = (nextDate: string) => {
+    setSelectedWeatherDate(nextDate || defaultWeatherDate);
+    setRiverPreviewPlan(null);
+  };
+
+  const handleWeatherTimeChange = (nextTime: string) => {
+    setSelectedWeatherTime(nextTime);
+    const matchingSlot =
+      state.slots.find(
+        (s) =>
+          s.timeLabel === nextTime &&
+          s.activityId === effectiveWeatherSlot?.activityId &&
+          s.status === 'open',
+      ) ??
+      state.slots.find((s) => s.timeLabel === nextTime && s.status === 'open') ??
+      state.slots.find((s) => s.timeLabel === nextTime);
+
+    if (matchingSlot) {
+      setSelectedWeatherSlotId(matchingSlot.id);
+      const bestTarget = getBestRescheduleTargetSlot(state.slots, matchingSlot);
+      setSelectedTargetSlotId(bestTarget?.id ?? '');
+    }
+    setRiverPreviewPlan(null);
+  };
+
+  const handleWeatherSlotChange = (nextSlotId: string) => {
+    setSelectedWeatherSlotId(nextSlotId);
+    const matchingSlot = state.slots.find((s) => s.id === nextSlotId);
+    if (matchingSlot) {
+      setSelectedWeatherTime(matchingSlot.timeLabel);
+      const bestTarget = getBestRescheduleTargetSlot(state.slots, matchingSlot);
+      setSelectedTargetSlotId(bestTarget?.id ?? '');
+    }
+    setRiverPreviewPlan(null);
+  };
+
+  const handleTargetSlotChange = (nextTargetSlotId: string) => {
+    setSelectedTargetSlotId(nextTargetSlotId);
+    setRiverPreviewPlan(null);
+  };
+
   const handleTriggerRiverRisePreview = () => {
-    const plan = generateRiverRisePlan(state, state.weatherConfig.slotId);
+    if (!effectiveWeatherSlot || effectiveWeatherSlot.status === 'cancelled_weather') return;
+    const plan = generateWeatherCancelPreview({
+      slotId: effectiveWeatherSlot.id,
+      targetSlotId: effectiveTargetSlotId,
+      date: effectiveWeatherDate,
+      time: effectiveWeatherTime,
+    });
     setRiverPreviewPlan(plan);
   };
 
   const handleApproveRiverRise = () => {
-    const targetSlotId =
-      riverPreviewPlan?.find((item) => Boolean(item.suggestedSlotId))?.suggestedSlotId ||
-      state.weatherConfig.targetSlotId;
+    if (!effectiveWeatherSlot) return;
     const firstAffectedCustomerId = riverPreviewPlan?.[0]?.customerId;
     const timestamp = currentIstLabel();
 
-    updateState((prev) =>
-      applyRiverRiseApproval(prev, prev.weatherConfig.slotId, targetSlotId, timestamp),
+    approveWeatherCancel(
+      {
+        slotId: effectiveWeatherSlot.id,
+        targetSlotId: effectiveTargetSlotId,
+        date: effectiveWeatherDate,
+        time: effectiveWeatherTime,
+      },
+      timestamp,
     );
     setRiverPreviewPlan(null);
 
@@ -440,10 +616,8 @@ export function OwnerDeskPanel() {
   });
 
   const decisionBadgeCount = pendingEscalations.length + pendingCallbacks.length;
-  const isWeatherSlotCancelled = weatherSlot?.status === 'cancelled_weather';
-  const weatherTabBadge = isWeatherSlotCancelled
-    ? 'Closed'
-    : (weatherSlot?.timeLabel.replace(':00 ', ' ') ?? '3 PM');
+  const isSelectedSlotCancelled = effectiveWeatherSlot?.status === 'cancelled_weather';
+  const weatherTabBadge = formatShortTimeBadge(effectiveWeatherTime);
 
   const currentTab: OwnerTabId | 'rules' = viewingRulesTab ? 'rules' : activeOwnerTab;
 
@@ -480,10 +654,19 @@ export function OwnerDeskPanel() {
           <button
             type="button"
             onClick={() => {
+              const satDate = getDefaultSaturdayIsoDate();
+              setDefaultWeatherDate(satDate);
               setReplyDrafts({});
               setSentFollowUpKeys({});
               setRiverPreviewPlan(null);
               setViewingRulesTab(false);
+              setSelectedWeatherDate(satDate);
+              setSelectedWeatherSlotId(state.weatherConfig.slotId);
+              setSelectedWeatherTime(
+                state.slots.find((s) => s.id === state.weatherConfig.slotId)?.timeLabel ??
+                  '3:00 PM',
+              );
+              setSelectedTargetSlotId(state.weatherConfig.targetSlotId);
               resetDemo();
             }}
             aria-label="Reset Saturday"
@@ -921,85 +1104,194 @@ export function OwnerDeskPanel() {
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1">
                     <h2 className="text-[15.5px] font-semibold text-[#141413]">
-                      3:00 PM River Rise Override
+                      Weather Cancellation Override
                     </h2>
                     <p className="text-[13px] leading-relaxed text-[#5C5A55]">
-                      Pause Saturday 3:00 PM rafting and review drafted Sunday 9:00 AM reschedule
-                      messages before anything is sent.
+                      Pause {selectedWeatherActivityName} ({selectedDateFormatted} ·{' '}
+                      {effectiveWeatherTime}) and review drafted reschedule messages before
+                      anything is sent.
                     </p>
                   </div>
 
-                  {isWeatherSlotCancelled ? (
+                  {isSelectedSlotCancelled ? (
                     <span className="inline-flex shrink-0 items-center gap-1.5 text-[12px] font-medium text-[#9B1C1C]">
                       <span className="size-1.5 rounded-full bg-[#9B1C1C]" aria-hidden />
-                      <span>{state.weatherConfig.closedBadgeLabel}</span>
+                      <span>Cancelled</span>
                     </span>
                   ) : (
                     <span className="inline-flex shrink-0 items-center gap-1.5 text-[12px] font-medium text-[#0E3A2A]">
                       <span className="size-1.5 rounded-full bg-[#0E3A2A]" aria-hidden />
                       <span>
-                        Open · {weatherSlot?.bookedSeats ?? 0}/{weatherSlot?.capacity ?? 12} booked
+                        Open · {affectedBooked}/{effectiveWeatherSlot?.capacity ?? 12} booked
                       </span>
                     </span>
                   )}
                 </div>
 
+                {/* Date, Time & Slot Selector Grid */}
+                <div className="my-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label
+                      htmlFor="weather-date-select"
+                      className="mb-1.5 block text-[10.5px] font-medium uppercase tracking-[0.06em] text-[#8C8A84]"
+                    >
+                      Date
+                    </label>
+                    <input
+                      id="weather-date-select"
+                      type="date"
+                      value={effectiveWeatherDate}
+                      onChange={(e) => handleWeatherDateChange(e.target.value)}
+                      className="w-full rounded-lg border border-[#E6E5E0] bg-[#FAFAF8] px-3 py-2 text-[13px] text-[#141413] focus:outline-none focus:ring-1 focus:ring-[#141413]"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="weather-time-select"
+                      className="mb-1.5 block text-[10.5px] font-medium uppercase tracking-[0.06em] text-[#8C8A84]"
+                    >
+                      Time
+                    </label>
+                    <select
+                      id="weather-time-select"
+                      value={effectiveWeatherTime}
+                      onChange={(e) => handleWeatherTimeChange(e.target.value)}
+                      className="w-full rounded-lg border border-[#E6E5E0] bg-[#FAFAF8] px-3 py-2 text-[13px] text-[#141413] focus:outline-none focus:ring-1 focus:ring-[#141413]"
+                    >
+                      {uniqueSlotTimes.map((time) => (
+                        <option key={time} value={time}>
+                          {time}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="weather-slot-select"
+                      className="mb-1.5 block text-[10.5px] font-medium uppercase tracking-[0.06em] text-[#8C8A84]"
+                    >
+                      Slot
+                    </label>
+                    <select
+                      id="weather-slot-select"
+                      value={effectiveWeatherSlot?.id ?? ''}
+                      onChange={(e) => handleWeatherSlotChange(e.target.value)}
+                      className="w-full rounded-lg border border-[#E6E5E0] bg-[#FAFAF8] px-3 py-2 text-[13px] text-[#141413] focus:outline-none focus:ring-1 focus:ring-[#141413]"
+                    >
+                      {state.slots.map((slot) => {
+                        const actName = activityById.get(slot.activityId)?.name ?? 'Activity';
+                        const occupied = slot.bookedSeats + slot.heldSeats;
+                        return (
+                          <option key={slot.id} value={slot.id}>
+                            {actName} · {slot.dayLabel} {slot.timeLabel} ({occupied}/
+                            {slot.capacity})
+                            {slot.status === 'cancelled_weather' ? ' · Cancelled' : ''}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                </div>
+
                 {/* Minimal 3-Column Inline Readout */}
-                <div className="flex flex-wrap items-center gap-7 border-t border-b border-[#EFECE6] py-4">
+                <div className="flex flex-wrap items-start gap-7 border-t border-b border-[#EFECE6] py-4">
                   <div>
                     <p className="text-[10.5px] font-medium uppercase tracking-[0.06em] text-[#8C8A84]">
                       Batch
                     </p>
                     <p className="mt-1 text-[14px] font-semibold text-[#141413]">
-                      {weatherSlot ? `${weatherSlot.dayLabel} ${weatherSlot.timeLabel}` : 'Sat 3:00 PM'}
+                      {selectedDateFormatted} · {effectiveWeatherTime}
+                    </p>
+                    <p className="mt-0.5 text-[11.5px] text-[#75736D]">
+                      {selectedWeatherActivityName} ·{' '}
+                      {effectiveWeatherSlot
+                        ? `${effectiveWeatherSlot.dayLabel} ${effectiveWeatherSlot.timeLabel}`
+                        : 'Sat 3:00 PM'}
                     </p>
                   </div>
 
-                  <span className="h-7 w-px bg-[#E6E5E0]" aria-hidden />
+                  <span className="mt-1 hidden h-8 w-px bg-[#E6E5E0] sm:inline-block" aria-hidden />
 
                   <div>
                     <p className="text-[10.5px] font-medium uppercase tracking-[0.06em] text-[#8C8A84]">
                       Affected
                     </p>
                     <p className="mt-1 text-[14px] font-semibold text-[#141413]">
-                      {(weatherSlot?.bookedSeats ?? 0) + (weatherSlot?.heldSeats ?? 0)} seats
+                      {affectedTotal} {affectedTotal === 1 ? 'seat' : 'seats'}
                       <span className="ml-1.5 text-[12px] font-normal text-[#75736D]">
-                        ({weatherSlot?.bookedSeats ?? 0} booked · {weatherSlot?.heldSeats ?? 0}{' '}
-                        held)
+                        ({affectedBooked} booked · {affectedHeld} held)
                       </span>
                     </p>
                   </div>
 
-                  <span className="h-7 w-px bg-[#E6E5E0]" aria-hidden />
+                  <span className="mt-1 hidden h-8 w-px bg-[#E6E5E0] sm:inline-block" aria-hidden />
 
-                  <div>
-                    <p className="text-[10.5px] font-medium uppercase tracking-[0.06em] text-[#8C8A84]">
+                  <div className="min-w-[210px] flex-1">
+                    <label
+                      htmlFor="weather-target-slot-select"
+                      className="block text-[10.5px] font-medium uppercase tracking-[0.06em] text-[#8C8A84]"
+                    >
                       Target
-                    </p>
-                    <p className="mt-1 text-[14px] font-semibold text-[#0E3A2A]">
-                      {weatherTargetSlot
-                        ? `${weatherTargetSlot.dayLabel} ${weatherTargetSlot.timeLabel}`
-                        : 'Sun 9:00 AM'}
+                    </label>
+                    <p
+                      className={`mt-1 text-[14px] font-semibold ${
+                        effectiveTargetSlot ? 'text-[#0E3A2A]' : 'text-[#B45309]'
+                      }`}
+                    >
+                      {effectiveTargetSlot
+                        ? `${effectiveTargetSlot.dayLabel} ${effectiveTargetSlot.timeLabel}`
+                        : 'Full refund / callback'}
                       <span className="ml-1.5 text-[12px] font-normal text-[#75736D]">
-                        ({weatherTargetSlot ? seatsLeft(weatherTargetSlot) : 0} free)
+                        {effectiveTargetSlot
+                          ? `(${seatsLeft(effectiveTargetSlot)} free)`
+                          : '(No open target slot)'}
                       </span>
                     </p>
+                    <select
+                      id="weather-target-slot-select"
+                      aria-label="Reschedule Target Slot"
+                      value={effectiveTargetSlotId}
+                      onChange={(e) => handleTargetSlotChange(e.target.value)}
+                      disabled={isSelectedSlotCancelled}
+                      className="mt-2 w-full max-w-[270px] rounded-lg border border-[#E6E5E0] bg-[#FAFAF8] px-2.5 py-1.5 text-[12px] text-[#141413] focus:outline-none focus:ring-1 focus:ring-[#141413] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <option value="">None (Full refund / callback)</option>
+                      {openTargetSlotCandidates.map((slot) => {
+                        const actName = activityById.get(slot.activityId)?.name ?? 'Activity';
+                        return (
+                          <option key={slot.id} value={slot.id}>
+                            {actName} · {slot.dayLabel} {slot.timeLabel} ({seatsLeft(slot)} free)
+                          </option>
+                        );
+                      })}
+                    </select>
                   </div>
                 </div>
 
-                {isWeatherSlotCancelled ? (
-                  <div className="space-y-1 text-[13px]">
-                    <p className="inline-flex items-center gap-1.5 font-medium text-[#9B1C1C]">
-                      <TriangleAlert className="size-3.5" aria-hidden />
-                      <span>{state.weatherConfig.closedNoticeTitle}</span>
-                    </p>
-                    <p className="text-[#5C5A55]">
-                      Bookings moved to{' '}
-                      {weatherTargetSlot
-                        ? `${weatherTargetSlot.dayLabel} ${weatherTargetSlot.timeLabel}`
-                        : 'Sunday 9:00 AM'}{' '}
-                      and guests notified on WhatsApp.
-                    </p>
+                {isSelectedSlotCancelled ? (
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div className="space-y-1 text-[13px]">
+                      <p className="inline-flex items-center gap-1.5 font-medium text-[#9B1C1C]">
+                        <TriangleAlert className="size-3.5" aria-hidden />
+                        <span>
+                          {selectedWeatherActivityName} ({selectedDateFormatted} ·{' '}
+                          {effectiveWeatherTime}) is marked Cancelled.
+                        </span>
+                      </p>
+                      <p className="text-[#5C5A55]">
+                        Affected guests notified on WhatsApp. Pick another open slot above if needed.
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled
+                      className="shrink-0 cursor-not-allowed rounded-lg bg-[#9B1C1C]/45 px-4 py-2.5 text-[13px] font-medium text-white"
+                    >
+                      Slot Already Cancelled
+                    </button>
                   </div>
                 ) : (
                   !riverPreviewPlan && (
@@ -1009,7 +1301,7 @@ export function OwnerDeskPanel() {
                         onClick={handleTriggerRiverRisePreview}
                         className="rounded-lg bg-[#9B1C1C] px-4 py-2.5 text-[13px] font-medium text-white transition-colors hover:bg-[#7F1D1D]"
                       >
-                        {state.weatherConfig.triggerButtonLabel}
+                        Trigger {effectiveWeatherTime} Weather Cancellation
                       </button>
                     </div>
                   )
@@ -1017,7 +1309,7 @@ export function OwnerDeskPanel() {
               </section>
 
               {/* Structured Hairline Approval Preview */}
-              {riverPreviewPlan && !isWeatherSlotCancelled && (
+              {riverPreviewPlan && !isSelectedSlotCancelled && (
                 <section className="overflow-hidden rounded-2xl border border-[#E6E5E0] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE6] px-6 py-4">
                     <span className="inline-flex items-center gap-2 text-[12.5px] font-medium text-[#B45309]">
@@ -1055,12 +1347,21 @@ export function OwnerDeskPanel() {
                                 </p>
                               </td>
                               <td className="py-3.5 pr-4 whitespace-nowrap">
-                                <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#0E3A2A]">
-                                  <span className="size-1.5 rounded-full bg-[#0E3A2A]" aria-hidden />
+                                <span
+                                  className={`inline-flex items-center gap-1.5 text-[12px] font-medium ${
+                                    item.suggestedSlotId ? 'text-[#0E3A2A]' : 'text-[#B45309]'
+                                  }`}
+                                >
+                                  <span
+                                    className={`size-1.5 rounded-full ${
+                                      item.suggestedSlotId ? 'bg-[#0E3A2A]' : 'bg-[#B45309]'
+                                    }`}
+                                    aria-hidden
+                                  />
                                   <span>
-                                    {weatherSlot
-                                      ? `${weatherSlot.dayLabel} ${weatherSlot.timeLabel}`
-                                      : 'Sat'}{' '}
+                                    {effectiveWeatherSlot
+                                      ? `${effectiveWeatherSlot.dayLabel} ${effectiveWeatherTime}`
+                                      : effectiveWeatherTime}{' '}
                                     → {item.suggestedSlotLabel}
                                   </span>
                                 </span>
