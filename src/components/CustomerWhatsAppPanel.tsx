@@ -483,7 +483,7 @@ export function CustomerWhatsAppPanel() {
   const starterPrompts = STARTER_PROMPTS_BY_OPERATOR[activeOperatorId];
 
   return (
-    <div className="relative mx-auto h-[min(650px,calc(100vh-88px))] min-h-[500px] aspect-[9/19.5] shrink-0 select-none">
+    <div className="relative mx-auto h-[min(650px,calc(100dvh-116px))] max-h-full min-h-[440px] aspect-[9/19.5] shrink-0 select-none">
       {/* Subtle Thin Physical Side Hardware Buttons */}
       <span
         className="pointer-events-none absolute top-[88px] -left-[2.5px] h-4 w-[2.5px] rounded-l-sm bg-[#3A383D]"

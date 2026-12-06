@@ -6,8 +6,8 @@ import { chromium } from 'playwright';
 const PROJECT_ROOT = resolve(import.meta.dirname, '..');
 const DEMO_DIR = join(PROJECT_ROOT, 'demo-videos');
 const RAW_DIR = join(DEMO_DIR, 'raw');
-const WEBM_OUT = join(DEMO_DIR, 'okghumo-demo.webm');
-const MP4_OUT = join(DEMO_DIR, 'okghumo-demo.mp4');
+const WEBM_OUT = join(DEMO_DIR, 'okghumo-2min-demo.webm');
+const MP4_OUT = join(DEMO_DIR, 'okghumo-2min-demo.mp4');
 const TARGET_URL = process.env.DEMO_URL || 'http://localhost:3000';
 
 async function isServerReachable(url) {
@@ -108,11 +108,30 @@ async function run() {
     });
 
     const page = await context.newPage();
-    const recordingStartMs = Date.now();
 
-    // Minimalist visual pointer + click ripple overlay so viewers follow every action
+    // Inject visual pointer, click ripple, and frosted dark-pine chapter caption pill
     await page.addInitScript(() => {
-      const mountPointer = () => {
+      let pendingCaptionText = '';
+
+      const applyCaption = (text) => {
+        pendingCaptionText = text || '';
+        const pill = document.getElementById('__demo_caption_pill');
+        if (!pill) return;
+
+        if (!pendingCaptionText) {
+          pill.style.opacity = '0';
+          pill.style.transform = 'translateX(-50%) translateY(6px)';
+          return;
+        }
+
+        pill.textContent = pendingCaptionText;
+        pill.style.opacity = '1';
+        pill.style.transform = 'translateX(-50%) translateY(0)';
+      };
+
+      window.__setDemoCaption = applyCaption;
+
+      const mountOverlays = () => {
         if (document.getElementById('__demo_pointer')) return;
 
         const style = document.createElement('style');
@@ -151,6 +170,29 @@ async function run() {
               opacity: 0;
             }
           }
+          #__demo_caption_pill {
+            position: fixed;
+            bottom: 22px;
+            left: 50%;
+            transform: translateX(-50%) translateY(6px);
+            background: rgba(14, 58, 42, 0.88);
+            backdrop-filter: blur(10px);
+            -webkit-backdrop-filter: blur(10px);
+            color: #F7F7F5;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            border-radius: 9999px;
+            padding: 8px 18px;
+            font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+            font-size: 13px;
+            font-weight: 500;
+            letter-spacing: 0.01em;
+            box-shadow: 0 10px 28px -8px rgba(0, 0, 0, 0.35);
+            pointer-events: none;
+            z-index: 2147483645;
+            opacity: 0;
+            transition: opacity 260ms ease, transform 260ms ease;
+            white-space: nowrap;
+          }
         `;
         document.head.appendChild(style);
 
@@ -158,15 +200,18 @@ async function run() {
         dot.id = '__demo_pointer';
         document.body.appendChild(dot);
 
-        let lastX = -100;
-        let lastY = -100;
+        const pill = document.createElement('div');
+        pill.id = '__demo_caption_pill';
+        document.body.appendChild(pill);
+
+        if (pendingCaptionText) {
+          applyCaption(pendingCaptionText);
+        }
 
         window.addEventListener(
           'mousemove',
           (e) => {
-            lastX = e.clientX;
-            lastY = e.clientY;
-            dot.style.transform = `translate(${lastX - 9}px, ${lastY - 9}px)`;
+            dot.style.transform = `translate(${e.clientX - 9}px, ${e.clientY - 9}px)`;
           },
           { passive: true },
         );
@@ -186,14 +231,32 @@ async function run() {
       };
 
       if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', mountPointer);
+        document.addEventListener('DOMContentLoaded', mountOverlays);
       } else {
-        mountPointer();
+        mountOverlays();
       }
     });
 
+    const startTime = Date.now();
     let cursorX = 720;
     let cursorY = 450;
+
+    async function setCaption(text) {
+      await page
+        .evaluate((t) => {
+          if (typeof window.__setDemoCaption === 'function') {
+            window.__setDemoCaption(t);
+          }
+        }, text)
+        .catch(() => {});
+    }
+
+    async function paceUntil(targetElapsedSec) {
+      const remaining = targetElapsedSec * 1000 - (Date.now() - startTime);
+      if (remaining > 0) {
+        await page.waitForTimeout(remaining);
+      }
+    }
 
     async function smoothMove(targetX, targetY, durationMs = 450) {
       const steps = 20;
@@ -203,7 +266,6 @@ async function run() {
 
       for (let i = 1; i <= steps; i += 1) {
         const t = i / steps;
-        // Ease in-out cubic for natural pointer glide
         const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
         const nextX = startX + (targetX - startX) * eased;
         const nextY = startY + (targetY - startY) * eased;
@@ -231,12 +293,12 @@ async function run() {
       await page.waitForTimeout(250);
     }
 
-    async function smoothDrag(startX, startY, endX, endY, durationMs = 1200) {
+    async function smoothDrag(startX, startY, endX, endY, durationMs = 1400) {
       await smoothMove(startX, startY, 350);
       await page.waitForTimeout(100);
       await page.mouse.down();
 
-      const steps = 30;
+      const steps = 32;
       const stepDelay = Math.max(15, Math.round(durationMs / steps));
       for (let i = 1; i <= steps; i += 1) {
         const t = i / steps;
@@ -250,7 +312,7 @@ async function run() {
       await page.mouse.up();
       cursorX = endX;
       cursorY = endY;
-      await page.waitForTimeout(800);
+      await page.waitForTimeout(1000);
     }
 
     async function humanType(locator, text) {
@@ -276,33 +338,33 @@ async function run() {
         },
         { timeout: 20_000 },
       );
-
-      // Ensure "Checking rules..." spinner has fully cleared
       await checkingStatus.waitFor({ state: 'detached', timeout: 10_000 }).catch(() => {});
-      await page.waitForTimeout(2200);
     }
 
     // -----------------------------------------------------------------------
-    // 1. Clean Start (~2s)
+    // Scene 1 — Clean Opening (0:00 – 0:07)
     // -----------------------------------------------------------------------
-    console.log('1/6 Opening app & resetting demo state...');
+    console.log('Scene 1/8: Clean opening & reset...');
     await page.goto(TARGET_URL, { waitUntil: 'networkidle' });
-    await page.waitForTimeout(600);
+    await setCaption('OkGhumo · Rule-Locked WhatsApp Desk for Adventure Operators');
 
     const resetBtn = page.getByRole('button', { name: 'Reset Saturday' });
     await smoothClick(resetBtn);
-    await page.waitForTimeout(1500);
+    await page.waitForTimeout(4000);
+    await paceUntil(7);
 
     // -----------------------------------------------------------------------
-    // 2. In-Phone WhatsApp Marketplace (~12s)
+    // Scene 2 — In-Phone WhatsApp Marketplace & Live Hold (0:07 – 0:26)
     // -----------------------------------------------------------------------
-    console.log('2/6 Exploring In-Phone WhatsApp Marketplace...');
+    console.log('Scene 2/8: In-phone WhatsApp Marketplace & live hold...');
+    await setCaption('01 · Native WhatsApp Marketplace with Live Slot Inventory');
+
     const storeBtn = page.getByRole('button', { name: 'Browse Catalog' });
     await smoothClick(storeBtn);
 
     const catalogRegion = page.getByRole('region', { name: 'WhatsApp Business Catalog' });
     await catalogRegion.waitFor({ state: 'visible', timeout: 5000 });
-    await page.waitForTimeout(650);
+    await page.waitForTimeout(600);
 
     const catalogScroll = catalogRegion.locator('.overflow-y-auto');
     const scrollBox = await catalogScroll.boundingBox();
@@ -310,124 +372,146 @@ async function run() {
       await smoothMove(scrollBox.x + scrollBox.width / 2, scrollBox.y + scrollBox.height / 2, 350);
     }
 
-    // Smooth scroll down to showcase all 3 Rishikesh activities + Add-ons, then back up
+    // Gentle scroll down and back up to showcase all Rishikesh photos & Add-ons
     for (let i = 0; i < 6; i += 1) {
-      await catalogScroll.evaluate((el) => {
-        el.scrollBy({ top: 115, behavior: 'smooth' });
-      });
+      await catalogScroll.evaluate((el) => el.scrollBy({ top: 120, behavior: 'smooth' }));
       await page.waitForTimeout(260);
     }
     await page.waitForTimeout(500);
     for (let i = 0; i < 6; i += 1) {
-      await catalogScroll.evaluate((el) => {
-        el.scrollBy({ top: -115, behavior: 'smooth' });
-      });
+      await catalogScroll.evaluate((el) => el.scrollBy({ top: -120, behavior: 'smooth' }));
       await page.waitForTimeout(240);
     }
-    await page.waitForTimeout(350);
+    await page.waitForTimeout(300);
 
-    // Click "Select Slot" on 16km River Rafting (first card)
+    // Select 16km River Rafting -> Sat 3:00 PM (4 open) -> bump guests 2 -> 4 (₹6,000 total)
     const selectRaftingBtn = catalogRegion.getByRole('button', { name: 'Select Slot' }).first();
     await smoothClick(selectRaftingBtn);
 
-    // Quick-Hold slide-up sheet: pick "Sat 2:00 PM" and bump guests from 2 -> 4
-    const sheetSat2PmBtn = catalogRegion
-      .locator('div.z-30 button', { hasText: 'Sat 2:00 PM' })
+    const sheetSat3PmBtn = catalogRegion
+      .locator('div.z-30 button', { hasText: 'Sat 3:00 PM' })
       .first();
-    await smoothClick(sheetSat2PmBtn);
+    await smoothClick(sheetSat3PmBtn);
 
     const increaseGuestsBtn = catalogRegion.getByRole('button', { name: 'Increase guests' });
     await smoothClick(increaseGuestsBtn);
     await smoothClick(increaseGuestsBtn);
-    await page.waitForTimeout(1000);
+    await page.waitForTimeout(1500);
 
-    const countBeforeBooking = await incomingBubbles.count();
+    const countBeforeHold = await incomingBubbles.count();
     const sendBookingBtn = catalogRegion.getByRole('button', {
       name: 'Send Booking Request to Chat',
     });
     await smoothClick(sendBookingBtn);
-    await waitForBotReply(countBeforeBooking);
-    await page.waitForTimeout(1200);
+    await waitForBotReply(countBeforeHold);
+    await page.waitForTimeout(3000);
+    await paceUntil(26);
 
     // -----------------------------------------------------------------------
-    // 3. Hard Safety Lock + Clickable Trust Receipt (~10s)
+    // Scene 3 — Returning Group Memory & Zero Overbooking (0:26 – 0:40)
     // -----------------------------------------------------------------------
-    console.log('3/6 Testing hard safety lock & Trust Receipt...');
+    console.log('Scene 3/8: Group memory & zero overbooking delta math...');
+    await setCaption('02 · Group Memory (4 → 9 Guests) & Zero Overbooking Math');
+
     const chatInput = page.getByRole('textbox', { name: 'WhatsApp customer message' });
     const sendMsgBtn = page.getByRole('button', { name: 'Send message' });
+
+    const countBeforeDelta = await incomingBubbles.count();
+    await humanType(chatInput, 'Actually make it 9 people');
+    await smoothClick(sendMsgBtn);
+    await waitForBotReply(countBeforeDelta);
+    await page.waitForTimeout(3500);
+    await paceUntil(40);
+
+    // -----------------------------------------------------------------------
+    // Scene 4 — Hard Safety Lock + Clickable Trust Receipt (0:40 – 0:54)
+    // -----------------------------------------------------------------------
+    console.log('Scene 4/8: Hard safety enforcement & Trust Receipt...');
+    await setCaption('03 · Deterministic Safety Enforcement + Clickable Trust Receipt');
 
     const countBeforeSafety = await incomingBubbles.count();
     await humanType(chatInput, "Can my 14yo son do bungee? He's 65kg");
     await smoothClick(sendMsgBtn);
     await waitForBotReply(countBeforeSafety);
+    await page.waitForTimeout(1000);
 
     const safetyReceiptBtn = page
       .locator('#panel-customer')
       .getByRole('button', { name: 'Safety enforced' })
       .last();
     await smoothClick(safetyReceiptBtn);
-    await page.waitForTimeout(2500);
+    await page.waitForTimeout(3500);
+    await paceUntil(54);
 
     // -----------------------------------------------------------------------
-    // 4. Hinglish Bargaining + Owner Approval + Self-Learning Rules (~15s)
+    // Scene 5 — Flirty/Funny Hinglish Bargaining + Self-Learning Desk (0:54 – 1:16)
     // -----------------------------------------------------------------------
-    console.log('4/6 Testing Hinglish discount escalation & Owner Desk approval...');
+    console.log('Scene 5/8: Hinglish bargaining & self-learning Owner Desk...');
+    await setCaption('04 · Hinglish Bargaining Escalation & Self-Learning Owner Rules');
+
     const countBeforeBargain = await incomingBubbles.count();
     await humanType(chatInput, 'Bhaiya 6 log hain, ₹300 kam kar do');
     await smoothClick(sendMsgBtn);
     await waitForBotReply(countBeforeBargain);
+    await page.waitForTimeout(2500);
 
     const ownerPanel = page.locator('#panel-owner');
     const fixedRateChip = ownerPanel.getByRole('button', { name: 'Fixed rate' }).first();
     await smoothClick(fixedRateChip);
-    await page.waitForTimeout(1000);
+    await page.waitForTimeout(1500);
 
     const approveTeachBtn = ownerPanel
       .getByRole('button', { name: /Approve & teach desk/ })
       .first();
     await smoothClick(approveTeachBtn);
-    await page.waitForTimeout(2000);
+    await page.waitForTimeout(2500);
 
     const rulesTab = ownerPanel.getByRole('tab', { name: /Rules/ });
     await smoothClick(rulesTab);
-    await page.waitForTimeout(2000);
+    await page.waitForTimeout(3000);
+    await paceUntil(76);
 
     // -----------------------------------------------------------------------
-    // 5. Owner Desk Full Tour (~15s)
+    // Scene 6 — Full Owner Operations Tour (1:16 – 1:35)
     // -----------------------------------------------------------------------
-    console.log('5/6 Touring 8 PM Summary, Empty Seats, and Weather Cancel...');
+    console.log('Scene 6/8: 8 PM Summary, Empty Seats & Weather Override...');
+    await setCaption('05 · 8 PM Summary, Visual Empty Seats & 3 PM Weather Override');
+
     const summaryTab = ownerPanel.getByRole('tab', { name: /8 PM Summary/ });
     await smoothClick(summaryTab);
-    await page.waitForTimeout(2500);
+    await page.waitForTimeout(3500);
 
     const emptySeatsTab = ownerPanel.getByRole('tab', { name: /Empty Seats/ });
     await smoothClick(emptySeatsTab);
-    await page.waitForTimeout(2000);
+    await page.waitForTimeout(2500);
 
     const slotAlertBtn = ownerPanel.getByRole('button', { name: 'Send slot alert' }).first();
     await smoothClick(slotAlertBtn);
-    await page.waitForTimeout(1500);
+    await page.waitForTimeout(2000);
 
     const weatherTab = ownerPanel.getByRole('tab', { name: /Weather Cancel/ });
     await smoothClick(weatherTab);
-    await page.waitForTimeout(700);
+    await page.waitForTimeout(600);
 
     const triggerRiverRiseBtn = ownerPanel.getByRole('button', {
       name: /Trigger 3 PM River Rise/,
     });
     await smoothClick(triggerRiverRiseBtn);
-    await page.waitForTimeout(2500);
+    await page.waitForTimeout(3500);
 
     const approveWeatherBtn = ownerPanel.getByRole('button', {
       name: /Approve & notify all/,
     });
     await smoothClick(approveWeatherBtn);
-    await page.waitForTimeout(2000);
+    await page.waitForTimeout(2500);
+    await paceUntil(95);
 
     // -----------------------------------------------------------------------
-    // 6. Seamless Transition into 3D Thrill (Same Recorded Tab) (~15s)
+    // Scene 7 — Immersive 3D Thrill Website Showcase (1:35 – 1:57)
     // -----------------------------------------------------------------------
-    console.log('6/7 Navigating into 3D Thrill showcase in same tab...');
+    console.log('Scene 7/8: Navigating to 3D Thrill showcase...');
+    await setCaption('06 · 3D Thrill — Interactive 3D Adventure Preview');
+
     const thrillLink = page.locator('a[href*="3d-thrill.vercel.app"]').first();
     await thrillLink.waitFor({ state: 'visible', timeout: 15_000 });
     await thrillLink.evaluate((el) => el.removeAttribute('target'));
@@ -437,9 +521,8 @@ async function run() {
       smoothClick(thrillLink),
     ]);
 
-    // Allow 3D WebGL canvas & assets to finish initializing, then hold 2s on hero
     await page.waitForTimeout(2500);
-    await page.waitForTimeout(2000);
+    await setCaption('06 · 3D Thrill — Interactive 3D Adventure Preview');
 
     const heroCanvas = page.locator('canvas').first();
     if (await heroCanvas.isVisible().catch(() => false)) {
@@ -447,53 +530,46 @@ async function run() {
       if (cBox && cBox.width > 80 && cBox.height > 80) {
         const cx = cBox.x + cBox.width / 2;
         const cy = cBox.y + cBox.height / 2;
-        await smoothDrag(cx - 140, cy, cx + 160, cy, 1200);
-        await smoothDrag(cx + 120, cy + 35, cx - 110, cy - 45, 1200);
+        await smoothDrag(cx - 140, cy, cx + 160, cy, 1400);
+        await smoothDrag(cx + 120, cy + 35, cx - 110, cy - 45, 1400);
       }
     }
 
-    // Smoothly scroll down in calm steps to explore the 3D Thrill Studio
     for (let s = 0; s < 3; s += 1) {
-      await page.evaluate(() => {
-        window.scrollBy({ top: 380, behavior: 'smooth' });
-      });
-      await page.waitForTimeout(600);
+      await page.evaluate(() => window.scrollBy({ top: 380, behavior: 'smooth' }));
+      await page.waitForTimeout(1200);
     }
 
-    // Interact with 1-2 live 3D scene selector buttons if visible
     const bungeeSceneBtn = page.getByRole('button', { name: /Bungee Jumping/i }).first();
     if (await bungeeSceneBtn.isVisible().catch(() => false)) {
       await smoothClick(bungeeSceneBtn);
-      await page.waitForTimeout(1800);
+      await page.waitForTimeout(2000);
     }
 
     const raftingSceneBtn = page.getByRole('button', { name: /River Rafting/i }).first();
     if (await raftingSceneBtn.isVisible().catch(() => false)) {
       await smoothClick(raftingSceneBtn);
-      await page.waitForTimeout(1800);
+      await page.waitForTimeout(2000);
     }
 
-    // Scroll gently back to top and hold 1.5s
-    await page.evaluate(() => {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    });
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
     await page.waitForTimeout(1500);
+    await paceUntil(117);
 
     // -----------------------------------------------------------------------
-    // 7. Clean Return to OkGhumo Owner Desk (~3s)
+    // Scene 8 — Clean Return & Closing Frame (1:57 – 2:00)
     // -----------------------------------------------------------------------
-    console.log('7/7 Returning to OkGhumo Owner Desk...');
+    console.log('Scene 8/8: Returning to OkGhumo Owner Desk for closing frame...');
     await page.goBack({ waitUntil: 'domcontentloaded', timeout: 20_000 });
-    await page.waitForTimeout(1000);
-
-    const decisionsTab = ownerPanel.getByRole('tab', { name: /Needs Decision/ });
-    await smoothClick(decisionsTab);
-    await page.waitForTimeout(2000);
+    await page.waitForTimeout(800);
+    await setCaption('Team Vikings · Bucketlistt Fills the Slots. OkGhumo Runs the Show.');
+    await paceUntil(120);
+    await page.waitForTimeout(600);
 
     const video = page.video();
     await context.close();
-    const durationSec = ((Date.now() - recordingStartMs) / 1000).toFixed(1);
-    console.log(`Recording complete (${durationSec}s elapsed).`);
+    const elapsedSec = ((Date.now() - startTime) / 1000).toFixed(1);
+    console.log(`Recording finished (${elapsedSec}s elapsed).`);
 
     if (video) {
       const recordedPath = await video.path();
@@ -508,42 +584,36 @@ async function run() {
     const ffmpegBin = findFfmpegBinary();
     if (ffmpegBin && existsSync(WEBM_OUT)) {
       console.log(`Converting WebM -> MP4 using ${ffmpegBin}...`);
-      try {
-        execFileSync(
-          ffmpegBin,
-          [
-            '-y',
-            '-i',
-            WEBM_OUT,
-            '-c:v',
-            'libx264',
-            '-pix_fmt',
-            'yuv420p',
-            '-crf',
-            '18',
-            '-movflags',
-            '+faststart',
-            MP4_OUT,
-          ],
-          { stdio: 'pipe' },
-        );
-        console.log(`Saved MP4 video: ${MP4_OUT}`);
-      } catch (err) {
-        console.warn(
-          `ffmpeg libx264 conversion failed (${err instanceof Error ? err.message : String(err)}); keeping WebM at ${WEBM_OUT}`,
-        );
-      }
+      execFileSync(
+        ffmpegBin,
+        [
+          '-y',
+          '-i',
+          WEBM_OUT,
+          '-c:v',
+          'libx264',
+          '-pix_fmt',
+          'yuv420p',
+          '-crf',
+          '18',
+          '-movflags',
+          '+faststart',
+          MP4_OUT,
+        ],
+        { stdio: 'pipe' },
+      );
+      console.log(`Saved MP4 video: ${MP4_OUT}`);
     } else {
-      console.warn('ffmpeg not found on machine; skipping .mp4 conversion (WebM saved).');
+      console.warn('ffmpeg with libx264 not found on machine; skipping .mp4 conversion (WebM saved).');
     }
 
     if (existsSync(WEBM_OUT)) {
       const webmMb = (statSync(WEBM_OUT).size / (1024 * 1024)).toFixed(2);
-      console.log(`WebM size: ${webmMb} MB`);
+      console.log(`WebM path: ${WEBM_OUT} (${webmMb} MB)`);
     }
     if (existsSync(MP4_OUT)) {
       const mp4Mb = (statSync(MP4_OUT).size / (1024 * 1024)).toFixed(2);
-      console.log(`MP4 size: ${mp4Mb} MB`);
+      console.log(`MP4 path: ${MP4_OUT} (${mp4Mb} MB)`);
     }
   } finally {
     if (browser) {

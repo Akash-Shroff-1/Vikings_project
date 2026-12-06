@@ -499,7 +499,7 @@ export function OwnerDeskPanel() {
       <div className="shrink-0 bg-white px-8 pt-6">
         <div className="flex flex-wrap items-end justify-between gap-6">
           <h1 className="text-[22px] font-semibold leading-none tracking-[-0.025em] text-[#141413]">
-            Owner Desk
+            Owner Panel
           </h1>
 
           {/* Minimalist Inline Telemetry Strip (NO boxes, hairline dividers only) */}
@@ -535,7 +535,7 @@ export function OwnerDeskPanel() {
         {/* Clean 5-Item Navigation Bar */}
         <div
           role="tablist"
-          aria-label="Owner Desk sections"
+          aria-label="Owner Panel sections"
           className="mt-6 flex items-center gap-7 overflow-x-auto overflow-y-hidden border-b border-[#E6E5E0] pb-px whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           <EditorialTab

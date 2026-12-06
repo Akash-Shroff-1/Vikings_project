@@ -45,7 +45,7 @@ export default function Home() {
     state.callbacks.filter((c) => c.status === 'pending').length;
 
   return (
-    <div className="relative flex min-h-dvh w-full flex-col bg-[#EFEFE9] text-[#141413] antialiased selection:bg-[#0E3A2A]/15 selection:text-[#0E3A2A] lg:h-screen lg:flex-row lg:overflow-hidden">
+    <div className="relative flex min-h-dvh w-full flex-col bg-[#EFEFE9] text-[#141413] antialiased selection:bg-[#0E3A2A]/15 selection:text-[#0E3A2A] lg:h-dvh lg:flex-row lg:overflow-hidden">
       {/* Minimal Mobile Tab Switcher (< lg) */}
       <nav
         role="tablist"
@@ -58,7 +58,7 @@ export default function Home() {
           controls="panel-customer"
         >
           <MessageCircle className="size-3.5" aria-hidden />
-          <span>Guest Phone</span>
+          <span>User Panel</span>
         </MobileTabButton>
         <MobileTabButton
           active={tab === 'owner'}
@@ -66,7 +66,7 @@ export default function Home() {
           controls="panel-owner"
         >
           <LayoutDashboard className="size-3.5" aria-hidden />
-          <span>Owner Desk</span>
+          <span>Owner Panel</span>
           {pendingCount > 0 && (
             <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#B45309] tabular-nums">
               <span className="size-1.5 rounded-full bg-[#B45309]" aria-hidden />
@@ -88,22 +88,31 @@ export default function Home() {
         </div>
       )}
 
-      {/* LEFT 35%: Gallery Backdrop + Centered iPhone Mockup */}
-      <section
+      {/* LEFT 35%: Gallery Backdrop + Header + Centered iPhone Mockup */}
+      <aside
         id="panel-customer"
-        aria-label="Guest Phone"
-        className={`${tab === 'customer' ? 'flex' : 'hidden'} w-full flex-1 flex-col items-center justify-center overflow-hidden bg-[#EFEFE9] p-6 lg:flex lg:w-[35%] lg:flex-none lg:shrink-0`}
+        aria-label="User Panel"
+        className={`${tab === 'customer' ? 'flex' : 'hidden'} w-full flex-1 flex-col justify-between overflow-hidden bg-[#EFEFE9] px-6 py-4 lg:flex lg:h-dvh lg:w-[35%] lg:flex-none lg:shrink-0`}
       >
-        <CustomerWhatsAppPanel key={`customer-panel-${activeOperatorId}-${resetVersion}`} />
-        <p className="mt-3.5 shrink-0 text-[11px] tracking-[0.02em] text-[#8C8A84]">
-          Guest WhatsApp · Live Simulation
+        <div className="shrink-0 pt-1">
+          <h2 className="text-[18px] font-semibold leading-none tracking-tight text-[#141413]">
+            User Panel
+          </h2>
+        </div>
+
+        <div className="flex min-h-0 flex-1 items-center justify-center py-2">
+          <CustomerWhatsAppPanel key={`customer-panel-${activeOperatorId}-${resetVersion}`} />
+        </div>
+
+        <p className="shrink-0 text-center text-[11px] tracking-[0.02em] text-[#75736D]">
+          WhatsApp · Live Simulation
         </p>
-      </section>
+      </aside>
 
       {/* RIGHT 65%: Edge-to-Edge Editorial Owner Workspace */}
       <section
         id="panel-owner"
-        aria-label="Owner Desk"
+        aria-label="Owner Panel"
         className={`${tab === 'owner' ? 'flex' : 'hidden'} h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-white lg:flex lg:w-[65%] lg:min-w-0 lg:border-l lg:border-[#E6E5E0]`}
       >
         <OwnerDeskPanel key={`owner-panel-${activeOperatorId}-${resetVersion}`} />
