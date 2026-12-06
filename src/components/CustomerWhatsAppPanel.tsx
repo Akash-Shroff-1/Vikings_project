@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { AnimatePresence } from 'framer-motion';
 import {
   Check,
   CheckCheck,
@@ -12,12 +13,14 @@ import {
   Plus,
   Send,
   Signal,
+  Store,
   UserPlus,
   Volume2,
   VolumeX,
   Wifi,
   X,
 } from 'lucide-react';
+import { WhatsAppMarketplace } from '@/components/WhatsAppMarketplace';
 import { useOps } from '@/context/OpsContext';
 import { formatInr } from '@/lib/format';
 import type { AppState, Customer, Message, MessageTag, OperatorId, VoiceNoteMeta } from '@/lib/types';
@@ -204,6 +207,7 @@ export function CustomerWhatsAppPanel() {
   } | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
+  const [catalogOpen, setCatalogOpen] = useState(false);
 
   // Voice recognition & speech synthesis state
   const [voiceMode, setVoiceMode] = useState<'hinglish' | 'en'>('hinglish');
@@ -530,11 +534,13 @@ export function CustomerWhatsAppPanel() {
               </div>
             </div>
 
-            {/* Airy Modern Minimalist iOS WhatsApp Header */}
-            <div
-              ref={sessionPopoverRef}
-              className="relative flex shrink-0 items-center justify-between gap-2 border-b border-[#E6E5E0] bg-[#F7F7F5]/95 px-3 py-2"
-            >
+            {/* WhatsApp Screen Area Below Status Bar */}
+            <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+              {/* Airy Modern Minimalist iOS WhatsApp Header */}
+              <div
+                ref={sessionPopoverRef}
+                className="relative flex shrink-0 items-center justify-between gap-2 border-b border-[#E6E5E0] bg-[#F7F7F5]/95 px-3 py-2"
+              >
               <div className="flex min-w-0 items-center gap-2">
                 <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[#0E3A2A] text-[10.5px] font-semibold tracking-tight text-white">
                   {operatorInitials(state.operatorName)}
@@ -588,6 +594,19 @@ export function CustomerWhatsAppPanel() {
                   ) : (
                     <VolumeX className="size-3.5" aria-hidden />
                   )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSessionMenuOpen(false);
+                    setCatalogOpen(true);
+                  }}
+                  aria-label="Browse Catalog"
+                  title="Browse Catalog"
+                  className="flex size-7 items-center justify-center rounded-full text-[#75736D] transition-colors hover:bg-black/5 hover:text-[#141413]"
+                >
+                  <Store className="size-4" aria-hidden />
                 </button>
 
                 <button
@@ -701,6 +720,18 @@ export function CustomerWhatsAppPanel() {
                       </button>
                     ))}
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSessionMenuOpen(false);
+                      setCatalogOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[#0E3A2A]/20 bg-[#E8F1EC]/90 px-3 py-1.5 text-[11px] font-medium text-[#0E3A2A] transition-colors hover:bg-[#E8F1EC]"
+                  >
+                    <Store className="size-3" aria-hidden />
+                    <span>Explore Saturday Catalog</span>
+                  </button>
                 </div>
               )}
 
@@ -860,6 +891,19 @@ export function CustomerWhatsAppPanel() {
                 className="mx-auto mt-1.5 mb-1 h-[3.5px] w-24 rounded-full bg-zinc-900/20"
                 aria-hidden
               />
+            </div>
+
+              {/* Native In-Phone WhatsApp Business Catalog */}
+              <AnimatePresence>
+                {catalogOpen && (
+                  <WhatsAppMarketplace
+                    state={state}
+                    isSending={isSending}
+                    onClose={() => setCatalogOpen(false)}
+                    onSend={(msg) => void submitMessage(msg)}
+                  />
+                )}
+              </AnimatePresence>
             </div>
           </div>
         </div>
